@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { dot, float, fract, length, max, positionWorld, screenCoordinate, select, smoothstep, uniform, vec2 } from 'three/tsl';
 import { lookOf } from './species.ts';
 import { componentChunkSize, componentStems, selectStems, type ComponentStem } from './components.ts';
+import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
 import type { ScenePackage } from './package.ts';
 
 export interface ComponentDrawing {
@@ -10,6 +11,7 @@ export interface ComponentDrawing {
   flat(on:boolean):void;
   transition(cutoff:number|undefined, eye?:THREE.Vector3):void;
   culling(on:boolean):void;
+  viewingGap(eye:THREE.Vector4, wedge:THREE.Vector4):void;
 }
 /** Adaptive chunks start at 250 m; at most 24 tiles bound draw cost and include complete crown/trunk bounds. */
 export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE.Vector2())): ComponentDrawing {
@@ -20,7 +22,8 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
   const noise=fract(dot(screenCoordinate.xy.add(shift),vec2(.06711056,.00583715)).fract().mul(52.9829189));
   const threshold=select(flatFlag.greaterThan(.5),float(.5),noise);
   const share=smoothstep(cutoff,max(cutoff.mul(1.2),cutoff.add(.001)),length(positionWorld.sub(viewer)));
-  const opacity=select(threshold.greaterThanEqual(share),float(1),float(0));
+  const gapEye=uniform(new THREE.Vector4()), wedge=uniform(new THREE.Vector4());
+  const opacity=select(threshold.greaterThanEqual(share).and(inViewingGap(positionWorld.x,positionWorld.z,gapEye,wedge).not()),float(1),float(0));
   for(const s of components) {
     const tile=`${Math.floor(s.x/chunkMeters)},${Math.floor(s.y/chunkMeters)}`;tiles.add(tile);
     const key=`${tile}:${s.species==='snag'?'dead':!lookOf(s.species).conifer||s.form===2?'broad':'conifer'}`;
@@ -58,6 +61,7 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
   }
   return {group,xy,count:components.length,chunks:tiles.size,draws:batches.length,chunkMeters,naniteTrees:selectStems(t,keep),
     culling(on){for(const b of batches)b.mesh.frustumCulled=on;},
+    viewingGap(eye,value){gapEye.value.copy(eye);wedge.value.copy(value);},
     transition(value,eye){cutoff.value=value??1e10;if(eye)viewer.value.copy(eye);},
     flat(on){flatFlag.value=on?1:0;for(const b of batches)b.mesh.material=on?b.flat:b.normal;},
     setClasses(rgb){const color=new THREE.Color();for(const b of batches){b.rows.forEach((s,i)=>{

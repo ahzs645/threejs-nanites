@@ -132,7 +132,8 @@ const toParent = (message: Record<string, unknown>, transfer: Transferable[] = [
 /** The orbit controls a page opened alone looks round with; in a worker (no DOM events), a stand-in that holds the target. */
 type Controls = { enabled: boolean; target: THREE.Vector3; update: () => unknown; dispose: () => void };
 
-type CameraMessage = { position: [number, number, number]; bearingDegrees: number; pitchDegrees: number; verticalFovDegrees?: number; projection?: CameraProjection };
+type ViewingGap = { bearingDegrees: number; halfAngleDegrees: number; lengthMeters: number };
+type CameraMessage = { viewingGap?: ViewingGap | null; position: [number, number, number]; bearingDegrees: number; pitchDegrees: number; verticalFovDegrees?: number; projection?: CameraProjection };
 type Drawing = {
   setEye: (eye: CameraMessage) => void;
   setEnvironment: (env: Environment) => void;
@@ -486,11 +487,14 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     : new OrbitControls(camera as never, renderer.domElement as HTMLCanvasElement);
   controls.enabled = !params.has('embed') && !host.worker; // (embedded, the parent drives the camera)
   let savedProjection = eye.projection;
+  let viewingGap: ViewingGap | null = null;
+  const gapEye = new THREE.Vector4(), gapWedge = new THREE.Vector4();
   let updateViewport = (): void => {};
   /** The package's eye (local metres, z up, bearing clockwise from north) as the camera and the orbit's target. */
   const setEye = (e: CameraMessage): void => {
     if(captureActive){pendingCaptureEye=e;return;}
     savedProjection = e.projection;
+    viewingGap = e.viewingGap ?? null;
     const b = THREE.MathUtils.degToRad(e.bearingDegrees), p = THREE.MathUtils.degToRad(e.pitchDegrees);
     camera.position.set(e.position[0], e.position[2], -e.position[1]);
     if (e.verticalFovDegrees) camera.fov = e.verticalFovDegrees;
@@ -751,6 +755,17 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const drawScene = (time: number, live: boolean): void => {
     camera.updateMatrixWorld();
     look.viewer.copy(camera.position);
+    const gap = captureActive ? null : viewingGap;
+    gapEye.set(camera.position.x, camera.position.z, 0, 0);
+    if (gap) {
+      const angle = THREE.MathUtils.degToRad(gap.bearingDegrees);
+      gapWedge.set(Math.sin(angle), -Math.cos(angle), gap.lengthMeters, Math.cos(THREE.MathUtils.degToRad(gap.halfAngleDegrees)));
+    } else gapWedge.set(0, 0, 0, 1);
+    nanite.u.viewingEye.value.copy(gapEye);
+    nanite.u.viewingWedge.value.copy(gapWedge);
+    components.viewingGap(gapEye, gapWedge);
+    farForest?.u.gapEye.value.copy(gapEye);
+    farForest?.u.wedge.value.copy(gapWedge);
     detailPos.value.copy(camera.position); // (the floor's relief fades from the eye)
     particles.update(time, camera.position);
     const debug = state.debug as { noShadows: boolean; noRays: boolean };
@@ -1380,6 +1395,6 @@ host.expose({ pgmapsCaptureUrls: captureUrls });
 if (params.has('scene') || !embedded) loadScene().then(show, fail);
 else {
   host.status('waiting for a scene from the parent page');
-  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS] });
+  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1'] });
 }
 

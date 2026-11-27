@@ -11,6 +11,8 @@ export type U<T extends string, V> = UniformNode<T, V>;
 /** The renderer's uniforms (NaniteRenderer.u), plus the ones the software rasterizer adds. */
 export interface NaniteUniforms {
   camPos: U<'vec3', THREE.Vector3>;
+  viewingEye: U<'vec4', THREE.Vector4>;
+  viewingWedge: U<'vec4', THREE.Vector4>;
   projScale: U<'float', number>;
   tau: U<'float', number>;
   maxDist: U<'float', number>;

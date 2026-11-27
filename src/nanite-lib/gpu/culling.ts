@@ -1,3 +1,4 @@
+import { inViewingGap } from './viewing-gap.ts';
 // NaniteRenderer methods: the culling passes (per view: instances -> work items -> clusters -> draw lists).
 import * as THREE from 'three/webgpu';
 import {
@@ -286,7 +287,8 @@ export const cullingMethods = {
       const r = ti.z.mul(s);
       const dCam = length(center.sub(v.lodPos)).toVar();
       const px = ti.w.mul(s).mul(u.projScale).div(max(dCam, 0.1)); // projected tree height
-      const visible = v.sphereVisible(centerC, r).and(dCam.sub(r).lessThan(u.maxDist)).toVar();
+      const visible = v.sphereVisible(centerC, r).and(dCam.sub(r).lessThan(u.maxDist))
+        .and(inViewingGap(a.x, a.z, u.viewingEye, u.viewingWedge).not()).toVar();
       return { ti, s, centerC, r, dCam, px, visible };
     };
 

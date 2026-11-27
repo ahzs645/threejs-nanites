@@ -20,6 +20,7 @@ import {
   clamp, length, abs,
 } from 'three/tsl';
 import { setEmissive, type Float, type Vec2, type Vec3 } from '../../src/nanite-lib/index.ts';
+import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
 import { canopyShare, graded, hiddenByStand, splitDither, type FarUniforms } from './stand-patches.ts';
 import { makeFbm } from '../../src/ground/floor-maps.ts';
 import type { CanopyField } from './far-forest.ts';
@@ -148,6 +149,7 @@ export function buildCanopySurface(geometry: THREE.BufferGeometry, field: Canopy
     // out first, before the texture work (most of the screen is nearer than the cut-off)
     const share = canopyShare(dist, u);
     If(splitDither(u).greaterThanEqual(share), () => Discard());
+    If(inViewingGap(p.x,p.z,u.gapEye,u.wedge), () => Discard());
     If(closure.lessThanEqual(FOREST_CLOSURE).or(hiddenByStand(p.x, p.z.negate(), u)).or(bare(p.x, p.z.negate(), false).greaterThan(0.5)), () => Discard());
     // (a snag stand screens only its trunks' share in the flat pass)
     if (burn) If(u.flat.greaterThan(0.5).and(burnt.greaterThan(0.5)).and(screenColumns(q, foot, qd, SNAG_SCREEN, { px: 1, stretch: 6, minCell: 3, offset: 5.9 }).lessThan(0.5)), () => Discard());

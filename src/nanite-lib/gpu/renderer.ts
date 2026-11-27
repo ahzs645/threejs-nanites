@@ -119,6 +119,8 @@ export class NaniteRenderer {
     this.look = look;
     this.u = {
       camPos: uniform(new THREE.Vector3()), // LOD is always computed from the camera, also for the shadow view
+      viewingEye: uniform(new THREE.Vector4()),
+      viewingWedge: uniform(new THREE.Vector4()),
       projScale: uniform(1000),
       tau: uniform(1.0), // max screen-space error in pixels
       maxDist: uniform(3000),

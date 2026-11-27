@@ -17,9 +17,10 @@
 // cut-off it gives way to the canopy surface, pixel by pixel with the same dither (complementary). In a flat pass it
 // is its ground's class colour (`setClasses`), cut at alpha 0.5 with no dither.
 import * as THREE from 'three/webgpu';
+import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
 import { chunkPatchMesh } from './patch-chunks.ts';
 import {
-  Fn, If, Discard, attribute, cameraPosition, cameraViewMatrix, cross, float, vec2, vec3, vec4, normalize, positionGeometry,
+  Fn, If, Discard, attribute, cameraPosition, cameraViewMatrix, cross, float, vec2, vec3, vec4, normalize, positionGeometry, positionWorld,
   select, texture, uniform, uniformArray, varying, clamp, asin, abs, dot, mix, max, min, fract, floor, length, smoothstep, uint, atan, screenCoordinate,
 } from 'three/tsl';
 import { atlasLayout, dither, ditherAlt, setEmissive, type ImpostorAtlas, type NaniteType, type Float, type Vec3 } from '../../src/nanite-lib/index.ts';
@@ -240,6 +241,8 @@ export interface FarUniforms {
   hide: THREE.UniformNode<'vec4', THREE.Vector4>;
   hideSpan: THREE.UniformNode<'vec2', THREE.Vector2>;
   snow: THREE.UniformNode<'float', number>;
+  gapEye: THREE.UniformNode<'vec4', THREE.Vector4>;
+  wedge: THREE.UniformNode<'vec4', THREE.Vector4>;
 }
 
 /** The look's grade, shared by the far forest and the stand's own trees (graded with distance: standLook). */
@@ -249,6 +252,7 @@ export const lookGrade = (): LookGrade => ({ chroma: uniform(0.4), tint: uniform
 export function farUniforms(snow: THREE.UniformNode<'float', number>, grade: LookGrade = lookGrade()): FarUniforms {
   return {
     cutoff: uniform(4000), band: uniform(0.2), chroma: grade.chroma, tint: grade.tint, flat: uniform(0),
+    gapEye: uniform(new THREE.Vector4()), wedge: uniform(new THREE.Vector4()),
     hide: uniform(new THREE.Vector4(0, 0, 0, 0)), hideSpan: uniform(new THREE.Vector2(0, 360)), snow,
   };
 }
@@ -363,7 +367,8 @@ export function buildPatchMesh(patches: Patches, atlas: PatchAtlas, u: FarUnifor
   const keep = Fn(() => {
     // past the cut-off the canopy surface takes the pixel; a final stand's ground draws none
     const share = canopyShare(vSeed.y, u);
-    const ok = vSeed.z.greaterThan(0.5).and(splitDither(u).greaterThanEqual(share));
+    const ok = vSeed.z.greaterThan(0.5).and(splitDither(u).greaterThanEqual(share))
+      .and(inViewingGap(positionWorld.x, positionWorld.z, u.gapEye, u.wedge).not());
     // (cut, not dithered: the dither's pattern stayed in the TAA-settled picture as hatching on the slabs' tops)
     const thr = select(u.flat.greaterThan(0.5), float(0.5), float(PATCH_CUT));
     return select(ok.and(cov.greaterThan(thr)), float(1), float(0));
