@@ -228,7 +228,12 @@ export async function bakePatches(renderer: THREE.WebGPURenderer, typeAtlas: Imp
 }
 
 /** The far forest's shared uniforms (the slabs' and the canopy surface's). */
+import { treeTileMask } from './tree-tiles.ts';
+
 export interface FarUniforms {
+  detail?: ReturnType<typeof treeTileMask>;
+  /** Diffuse sky return for aggregate foliage, scaled with the environment's sky light. */
+  canopySkylight: THREE.UniformNode<'float', number>;
   /** Where trees give way to the canopy surface (m from the eye), and the cross-fade's width as a share of it. */
   cutoff: THREE.UniformNode<'float', number>;
   band: THREE.UniformNode<'float', number>;
@@ -251,7 +256,7 @@ export const lookGrade = (): LookGrade => ({ chroma: uniform(0.4), tint: uniform
 
 export function farUniforms(snow: THREE.UniformNode<'float', number>, grade: LookGrade = lookGrade()): FarUniforms {
   return {
-    cutoff: uniform(4000), band: uniform(0.2), chroma: grade.chroma, tint: grade.tint, flat: uniform(0),
+    cutoff: uniform(4000), band: uniform(0.2), chroma: grade.chroma, tint: grade.tint, flat: uniform(0), canopySkylight: uniform(0),
     gapEye: uniform(new THREE.Vector4()), wedge: uniform(new THREE.Vector4()),
     hide: uniform(new THREE.Vector4(0, 0, 0, 0)), hideSpan: uniform(new THREE.Vector2(0, 360)), snow,
   };
@@ -369,14 +374,16 @@ export function buildPatchMesh(patches: Patches, atlas: PatchAtlas, u: FarUnifor
     const share = canopyShare(vSeed.y, u);
     const ok = vSeed.z.greaterThan(0.5).and(splitDither(u).greaterThanEqual(share))
       .and(inViewingGap(positionWorld.x, positionWorld.z, u.gapEye, u.wedge).not());
+    const uncovered = u.detail ? ok.and(u.detail.covers(positionWorld.x, positionWorld.z.negate()).not()) : ok;
     // (cut, not dithered: the dither's pattern stayed in the TAA-settled picture as hatching on the slabs' tops)
     const thr = select(u.flat.greaterThan(0.5), float(0.5), float(PATCH_CUT));
-    return select(ok.and(cov.greaterThan(thr)), float(1), float(0));
+    return select(uncovered.and(cov.greaterThan(thr)), float(1), float(0));
   })();
   const albedo = s.a.rgb.div(max(cov, 1e-3)).div(ALBEDO_GAIN).mul(vSeed.x.mul(0.08).add(0.96));
   const dusted = mix(albedo, vec3(0.78, 0.81, 0.86).mul(dot(albedo, vec3(0.3, 0.59, 0.11)).mul(2).add(0.55)), u.snow.mul(0.2));
-  material.colorNode = vec4(select(u.flat.greaterThan(0.5), vec3(0), graded(dusted, u)), keep);
-  setEmissive(material, select(u.flat.greaterThan(0.5), vClass, vec3(0)));
+  const foliage = graded(dusted, u);
+  material.colorNode = vec4(select(u.flat.greaterThan(0.5), vec3(0), foliage), keep);
+  setEmissive(material, select(u.flat.greaterThan(0.5), vClass, foliage.mul(u.canopySkylight)));
   material.normalNode = Fn(() => {
     const nl = s.n.xyz.div(max(s.n.a, 1e-3)).mul(2).sub(1);
     const fwd = normalize(cross(vUp, vRight)); // (towards the viewer)

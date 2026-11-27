@@ -85,15 +85,36 @@ export const bufferMethods = {
     this.impFrameValues = typeInfo.map(() => new THREE.Vector4(1e9, 0, 1, 1));
     this.impFrame = uniformArray<'vec4'>(this.impFrameValues, 'vec4');
 
-    this.instanceCount = instances.a.length / 4;
+    this.instanceCount = Math.max(instances.capacity ?? 0, instances.a.length / 4);
     this.u.firstModel.value = instances.firstModel ?? this.instanceCount;
     // per instance two vec4s: a = (x, y, z, scale), b = (cos, sin, type, the application's float)
     const inst = new Float32Array(this.instanceCount * 8), ia = instances.a, ib = instances.b;
-    for (let i = 0, o = 0, s = 0; i < this.instanceCount; i++, o += 8, s += 4) {
+    for (let i = 0, o = 0, s = 0; i < ia.length / 4; i++, o += 8, s += 4) {
       inst[o] = ia[s]; inst[o + 1] = ia[s + 1]; inst[o + 2] = ia[s + 2]; inst[o + 3] = ia[s + 3];
       inst[o + 4] = ib[s]; inst[o + 5] = ib[s + 1]; inst[o + 6] = ib[s + 2]; inst[o + 7] = ib[s + 3];
     }
     this.inst = storage(sb(inst, 4), 'vec4', this.instanceCount * 2).toReadOnly();
+  },
+
+  /** Reuses the stand's buffers, meshes and pipelines while the active instance table changes. */
+  setActiveInstances(this: NaniteRenderer, a: Float32Array, b: Float32Array): void {
+    if (a.length !== b.length || a.length % 4 || a.length / 4 > this.instanceCount) throw new Error('Stand exceeds its instance capacity');
+    const attribute = this.inst.value as THREE.StorageBufferAttribute;
+    const packed = attribute.array as Float32Array;
+    for (let offset = 0, target = 0; offset < a.length; offset += 4, target += 8) {
+      for (let field = 0; field < 4; field++) {
+        packed[target + field] = a[offset + field];
+        packed[target + field + 4] = b[offset + field];
+      }
+    }
+    if (a.length) {
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(0, a.length * 2);
+      attribute.needsUpdate = true;
+    }
+    this.instA = a;
+    this.instB = b;
+    this.chunks = new InstanceChunks(a, b, this.typeValues, this.look.curveRadius);
   },
 
   /** Fills in a late type (NaniteType.later) once it's arrived: its share of the buffers, then its clusters. */

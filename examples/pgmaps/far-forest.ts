@@ -181,6 +181,8 @@ export function cellRandom(i: number, j: number, salt = 0): number {
 export interface Patches { count: number; a: Float32Array; b: Float32Array; c: Float32Array }
 
 export interface PatchOptions {
+  /** In a tiled preview, any forested post can serve as a fallback until its detail arrives. */
+  fill?: boolean;
   /** The package's eye (x, y) and how far from it patches go (m). */
   eye?: readonly [number, number];
   maxReach?: number;
@@ -209,7 +211,7 @@ export function standPatches(cells: StandCells, heightAt: (x: number, y: number)
       const d = Math.hypot(x - ex, y - ey);
       if (d > maxReach) continue;
       const beyond = !cells.touched[k] && d > cells.realReach + cells.cell;
-      if (!cells.aggregate[k] && !beyond) continue;
+      if (!o.fill && !cells.aggregate[k] && !beyond) continue;
       const posted = closureAt(x, y);
       const closure = (posted ?? (cells.touched[k] ? cells.crownShare[k] : 0)) * (o.keepAt?.(x, y) ?? 1);
       if (!(closure >= MIN_PATCH_CLOSURE)) continue;

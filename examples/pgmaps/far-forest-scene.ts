@@ -105,11 +105,14 @@ export interface FarInputs {
   viewYear?: Float;
 }
 
+import { treeTileMask } from './tree-tiles.ts';
+
 export async function buildFarForest(i: FarInputs): Promise<FarForest> {
   const t0 = performance.now();
   const { scene, plan, terrain } = i;
   const cells = plan.cells!;
   const u = farUniforms(i.snow, i.grade);
+  if (scene.liveTreeTiles) u.detail = treeTileMask(scene.liveTreeTiles.size);
   const heightAt = (x: number, y: number) => terrain.heightAt(x, -y);
   const rasters = coverRasters(scene);
   // (a burn's snag stand at least at its stand's density before the fire: burnt.ts)
@@ -121,7 +124,8 @@ export async function buildFarForest(i: FarInputs): Promise<FarForest> {
   const treeKeep = rasters.length ? coverShareSampler(rasters, TREE_KEEP) : undefined;
   const canopyKeep = rasters.length ? coverShareSampler(rasters, CANOPY_KEEP) : undefined;
   const standAt=standSampler([scene.terrain,scene.farTerrain,scene.skylineTerrain]);
-  const patches = standPatches(cells, heightAt, closureAt, { eye, maxReach: PATCH_REACH, keepAt: treeKeep, standAt });
+  const patches = standPatches(cells, heightAt, closureAt, { eye: scene.liveTreeTiles ? [0, 0] : eye,
+    maxReach: scene.liveTreeTiles ? Infinity : PATCH_REACH, fill: !!scene.liveTreeTiles, keepAt: treeKeep, standAt });
   // (a patch on burnt ground is a snag stand, whatever species its cell's stems led with: past the stems' reach the
   // cells take the commonest live species)
   const snagIndex = scene.trees.species.indexOf(SNAG_SPECIES);
@@ -205,6 +209,7 @@ export async function buildFarForest(i: FarInputs): Promise<FarForest> {
     cutoff: () => cut,
     stats: { patches: patches.count, bakeMs: Math.round(performance.now() - t0) },
     dispose() {
+      u.detail?.dispose();
       atlas.dispose();
       canopy.dispose();
       patchMesh.mesh.traverse(o=>{if(o instanceof THREE.Mesh)o.geometry.dispose();});

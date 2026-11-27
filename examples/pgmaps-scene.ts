@@ -93,6 +93,7 @@ import { GodRays } from '../src/godrays.ts';
 import { detailPos } from '../src/planet.ts';
 import { reliefSteps } from '../src/ground/relief.ts';
 import { buildStand, type Stand } from './pgmaps/trees.ts';
+import { binOf as binOfRatio, binRatio } from './pgmaps/tree-bins.ts';
 import { buildFarForest, planFarForest, setGrade, PATCH_REACH, type FarForest } from './pgmaps/far-forest-scene.ts';
 import { lookGrade, type LookGrade } from './pgmaps/stand-patches.ts';
 import { mergeStems, syntheticStand, withPlaceholderStem, type FinalOptions } from './pgmaps/final-stand.ts';
@@ -105,7 +106,8 @@ import { buildWater } from './pgmaps/water.ts';
 import { createEnvironment, type SunReport } from './pgmaps/environment.ts';
 import { createParticles } from './pgmaps/particles.ts';
 import { DEFAULT_ENVIRONMENT, environmentFromUrl, instantOf, parseEnvironment, type Environment, type ScenePackage } from './pgmaps/package.ts';
-import { fractionalYear, snagScene, snagStems, syntheticBurn } from './pgmaps/burnt.ts';
+import { fractionalYear, snagScene, snagStems, syntheticBurn, SNAG_SPECIES, SNAG_INFO } from './pgmaps/burnt.ts';
+import { LIVE_RATIOS, LIVE_TREE_CAPACITY, tileInstances, tileKey, type TileInstances, type TreeTileUpdate } from './pgmaps/tree-tiles.ts';
 import { fitCameraViewport, type CameraProjection } from './pgmaps/camera.ts';
 import { contentHash, sceneKey } from './pgmaps/content-hash.ts';
 import { ACCEPTS, unpackArrays } from './pgmaps/packed-arrays.ts';
@@ -135,6 +137,7 @@ type Controls = { enabled: boolean; target: THREE.Vector3; update: () => unknown
 type ViewingGap = { bearingDegrees: number; halfAngleDegrees: number; lengthMeters: number };
 type CameraMessage = { viewingGap?: ViewingGap | null; position: [number, number, number]; bearingDegrees: number; pitchDegrees: number; verticalFovDegrees?: number; projection?: CameraProjection };
 type Drawing = {
+  applyTiles: (update: TreeTileUpdate) => void;
   setEye: (eye: CameraMessage) => void;
   setEnvironment: (env: Environment) => void;
   setRenderOptions: (options: RenderOptions) => void;
@@ -291,6 +294,15 @@ addEventListener('message', (event: MessageEvent) => {
       latestCamera = null;
       void show(currentScene, data.key);
     } else toParent({ type: 'pgmaps-engine-scene-needed', key: data.key });
+  } else if (data?.type === 'pgmaps-tree-tiles' && current && !building) {
+    const update = event.data as TreeTileUpdate;
+    try {
+      current.applyTiles(update);
+      toParent({ type: 'pgmaps-tree-tiles-applied', generation: update.generation });
+    } catch (error) {
+      console.error('tree tiles', error);
+      toParent({ type: 'pgmaps-tree-tiles-applied', generation: update.generation, error: String(error) });
+    }
   } else if (data?.type === 'pgmaps-camera' && Array.isArray(data.position)) {
     latestCamera = data as CameraMessage;
     if (current && !building) current.setEye(latestCamera);
@@ -448,6 +460,9 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const viewYear0 = yearOf(env0);
   const snagged = snagScene(scene, covered.rasters, viewYear0);
   scene = snagged.scene;
+  if (scene.liveTreeTiles && !scene.trees.species.includes(SNAG_SPECIES)) scene = { ...scene,
+    trees: { ...scene.trees, species: [...scene.trees.species, SNAG_SPECIES] },
+    species: { ...scene.species, [SNAG_SPECIES]: SNAG_INFO } };
   // (the skyline's sea, which has no polygons, laid flat at its dropped level: ground-cover.ts skylineSea)
   const sea = scene.skylineTerrain ? skylineSea(scene.skylineTerrain) : null;
   if (sea?.posts) scene = { ...scene, skylineTerrain: sea.grid };
@@ -530,9 +545,12 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const liveComponents=buildComponents(plan?plan.trees:scene.trees,ditherShift);
   let components=liveComponents;
   three.add(components.group);
+  const patchRungs = plan?.extra ?? [];
+  const liveRungs = scene.liveTreeTiles ? scene.trees.species.flatMap((_, species) => LIVE_RATIOS.map((ratio) => ({ species, ratio }))) : [];
   const [floor, stand] = await Promise.all([
     floorMaterial({ masks, snow: envr.snow, wet: envr.wet, fadeShadow: (far) => envr.fadeShadow(far), coverGrade: groundGrade }),
-    buildStand({ ...scene, trees: placeholder(liveComponents.naniteTrees) }, samples, plan?.extra ?? []),
+    buildStand({ ...scene, trees: scene.liveTreeTiles ? liveComponents.naniteTrees : placeholder(liveComponents.naniteTrees) },
+      samples, [...patchRungs, ...liveRungs]),
   ]);
   built.lap('floorAndStand');
   terrain.mesh.material = floor;
@@ -646,7 +664,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   };
   /** A stand as a Nanite renderer with its impostors baked: the live one, or a final capture's (real density). */
   const naniteOf = async (st: Stand, maxDist: number, { lap, ms }: ReturnType<typeof stages>) => {
-    const n = new AdapterNaniteRenderer(renderer, st.types, st.instances, st.textures, look);
+    const instances = st === stand && scene.liveTreeTiles ? { ...st.instances, capacity: LIVE_TREE_CAPACITY } : st.instances;
+    const n = new AdapterNaniteRenderer(renderer, st.types, instances, st.textures, look);
     n.u.maxDist.value = maxDist;
     n.u.tau.value = Number(params.get('tau') ?? 2); // (px of error: at 1 the stand's lists overflowed into 17-35 ms frames on an M4 Pro, at 2 ~5.5 ms)
     n.group.traverse((o) => {
@@ -680,6 +699,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   three.add(nanite.group);
   /** The far forest (built with the capture's drapes, below). */
   let farForest: FarForest | null = null;
+  let activeTiles = new Map<string, TileInstances>();
+  let activeTreeCount = 0;
 
   // ---------------------------------------------------------------- the frame: the demo's targets and passes
   const sceneRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, samples, depthBuffer: true });
@@ -766,6 +787,11 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     components.viewingGap(gapEye, gapWedge);
     farForest?.u.gapEye.value.copy(gapEye);
     farForest?.u.wedge.value.copy(gapWedge);
+    if (farForest && scene.liveTreeTiles) {
+      // The aggregate cards have a single facing normal for many crowns. Return diffuse sky light for their
+      // shaded sides while the direct light still describes the slope and the chosen sun.
+      farForest.u.canopySkylight.value = 0.85 * envr.hemi.intensity;
+    }
     detailPos.value.copy(camera.position); // (the floor's relief fades from the eye)
     particles.update(time, camera.position);
     const debug = state.debug as { noShadows: boolean; noRays: boolean };
@@ -828,8 +854,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     if (state.frames === 1) {
       built.lap('firstFrame');
       state.buildMs = Math.round(performance.now() - t0);
-      toParent({ type: 'pgmaps-engine-ready' });
-    } else if (readyDue) toParent({ type: 'pgmaps-engine-ready' });
+      toParent({ type: 'pgmaps-engine-ready', generation: scene.liveTreeTiles?.generation });
+    } else if (readyDue) toParent({ type: 'pgmaps-engine-ready', generation: scene.liveTreeTiles?.generation });
     readyDue = false;
     if (time - lastStats > 0.5 && !reading) {
       lastStats = time;
@@ -846,7 +872,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
           completedAtPost=pacing.completed;completionPostAt=reportedAt;
           toParent({
             type: 'pgmaps-engine-stats', completedFps:Math.round(completedFps), drawn: s.instances + s.impostors + components.count, fps: Math.round(fps),
-            clusters: s.instances, impostors: s.impostors, splats: s.splats ?? 0, stems: scene.trees.count,
+            clusters: s.instances, impostors: s.impostors, splats: s.splats ?? 0, stems: scene.liveTreeTiles ? activeTreeCount : scene.trees.count,
+            treeTiles: { count: activeTiles.size, instances: activeTreeCount },
             crownErrorMean: +stand.residual.mean.toFixed(4), crownErrorP90: +stand.residual.p90.toFixed(4), sun: sunReport,
             environment: envr.skyReport(), renderOptions, queue:pacing.stats(), rendererInfo:state.rendererInfo,
             representation:{components:components.count,componentChunks:components.chunks,componentDraws:components.draws,componentChunkMeters:components.chunkMeters,binnedTrees:liveComponents.naniteTrees.count,topology:'instanced dimensional envelopes / binned ez-tree'},
@@ -925,7 +952,9 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   if (plan) {
     try {
       farForest = await buildFarForest({
-        renderer, scene, plan, terrain, types, atlas, extraTypes: stand.extraTypes, snow: envr.snow, grade,
+        renderer, scene, plan, terrain, types, atlas,
+        extraTypes: scene.liveTreeTiles ? new Map([...stand.extraTypes].map(([species, [first]]) => [species, [first]])) : stand.extraTypes,
+        snow: envr.snow, grade,
         receivedShadow: () => asReceivedShadow(envr.fadeShadow(treeShade)),
         drape: { colour: classDrape.colour, rest: classDrape.rest, vegetation: liveNanite.u.classColour },
         cover: masks.cover, viewYear: groundGrade.viewYear,
@@ -952,6 +981,34 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   });
   const onWater = (x: number, y: number): boolean => waterRings.some(({ rings: [outer, ...holes], box }) =>
     x >= box[0] && y >= box[1] && x <= box[2] && y <= box[3] && inRing(x, y, outer) && !holes.some((hole) => inRing(x, y, hole)));
+  const rungs = new Map(scene.trees.species.map((name, species) => {
+    const ids = stand.extraTypes.get(species) ?? [];
+    const ratios = [...new Set([...patchRungs, ...liveRungs].filter((rung) => rung.species === species).map((rung) => binOfRatio(rung.ratio)))];
+    return [name, ids.map((type, index) => ({ type, ratio: binRatio(ratios[index]) }))] as const;
+  }));
+  const applyTiles = (update: TreeTileUpdate): void => {
+    if (scene.liveTreeTiles?.generation !== update.generation || disposed || captureActive) return;
+    const next = new Map(activeTiles);
+    for (const key of update.remove) next.delete(key);
+    let count = [...next.values()].reduce((n, tile) => n + tile.a.length / 4, 0);
+    for (const tile of update.add) {
+      const fields = [...update.fields], species = [...update.species];
+      const table = { fields, species, count: tile.data.length / fields.length, data: Array.from(tile.data) };
+      const thinned = treeKeep ? thinStems(table, treeKeep).table : table;
+      const snags = snagStems(thinned, covered.rasters, viewYear0, (name) => scene.species?.[name]?.crownRatio).table;
+      const placed = tileInstances({ x: tile.x, y: tile.y }, snags, rungs, (x, y) => terrain.heightAt(x, -y), onWater);
+      if (placed.a.length === 0 || count + placed.a.length / 4 > LIVE_TREE_CAPACITY) continue;
+      next.set(tileKey(tile.x, tile.y), placed);
+      count += placed.a.length / 4;
+    }
+    const a = new Float32Array(count * 4), b = new Float32Array(a.length);
+    let offset = 0;
+    for (const tile of next.values()) { a.set(tile.a, offset); b.set(tile.b, offset); offset += tile.a.length; }
+    liveNanite.setActiveInstances(a, b);
+    farForest?.u.detail?.set(next.values());
+    activeTiles = next;
+    activeTreeCount = count;
+  };
   const heightField = treeFields.indexOf('height');
   let maxTreeHeight: number | null = null;
   if (heightField >= 0) for (let i = 0; i < treeCount; i++) maxTreeHeight = Math.max(maxTreeHeight ?? 0, treeData[i * treeFields.length + heightField]);
@@ -1299,6 +1356,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
 
   return {
     setEye,
+    applyTiles,
     setEnvironment,
     setRenderOptions,
     capture: captureNow,
@@ -1395,6 +1453,6 @@ host.expose({ pgmapsCaptureUrls: captureUrls });
 if (params.has('scene') || !embedded) loadScene().then(show, fail);
 else {
   host.status('waiting for a scene from the parent page');
-  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1'] });
+  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1', 'live-tree-tiles-v1'] });
 }
 

@@ -228,7 +228,7 @@ export function createEnvironment(scene: THREE.Scene, heightAt: (x: number, z: n
     skyReport = { cloudCover: +(share ?? skyCloudShare(DEFAULT_COVERAGE)).toFixed(3), visibilityKm, skyCoverage: +cloud.coverage.toFixed(3), skyDensity: +cloud.density.toFixed(3), dome: overcastDome, haze: visibilityKm < NO_HAZE_KM };
     snow.value = env.ground === 'snow' ? 1 : 0;
     // (dusk: the eye adapts, never black; snow on the ground: the camera stops down, or the snow is a white sheet)
-    exposure = look.exposure * (1 + 0.9 * (1 - day)) * (env.ground === 'snow' ? 0.72 : 1);
+    exposure = look.exposure * (1 + 0.9 * (1 - day)) * (env.ground === 'snow' ? 0.72 : 1) * 2 ** (env.exposureStops ?? 0);
     wet.value = env.weather === 'rain' ? 1 : 0;
     recapture = true;
     const r1 = (v: number) => Math.round(v * 10) / 10;

@@ -86,6 +86,7 @@ export class NaniteRenderer {
   impFrameValues!: THREE.Vector4[];
   impFrame!: UniformArrayNode<'vec4'>;
   instanceCount = 0;
+  readonly streamedInstances: boolean;
   stats!: { clusters: number; verts: number; tris: number; types: TypeStats[] };
   hzb!: Hzb;
   hzbReady = false;
@@ -116,6 +117,7 @@ export class NaniteRenderer {
   /** `types`: the mesh types, in the order the instances' b.z refers to them; `look`: see gpu/look.ts. */
   constructor(renderer: THREE.WebGPURenderer, types: NaniteType[], instances: NaniteInstances, textures: NaniteTextures, look: NaniteLook = defaultLook()) {
     this.renderer = renderer;
+    this.streamedInstances = instances.capacity !== undefined;
     this.look = look;
     this.u = {
       camPos: uniform(new THREE.Vector3()), // LOD is always computed from the camera, also for the shadow view

@@ -150,12 +150,13 @@ export function buildCanopySurface(geometry: THREE.BufferGeometry, field: Canopy
     const share = canopyShare(dist, u);
     If(splitDither(u).greaterThanEqual(share), () => Discard());
     If(inViewingGap(p.x,p.z,u.gapEye,u.wedge), () => Discard());
+    if (u.detail) If(u.detail.covers(p.x, p.z.negate()), () => Discard());
     If(closure.lessThanEqual(FOREST_CLOSURE).or(hiddenByStand(p.x, p.z.negate(), u)).or(bare(p.x, p.z.negate(), false).greaterThan(0.5)), () => Discard());
     // (a snag stand screens only its trunks' share in the flat pass)
     if (burn) If(u.flat.greaterThan(0.5).and(burnt.greaterThan(0.5)).and(screenColumns(q, foot, qd, SNAG_SCREEN, { px: 1, stretch: 6, minCell: 3, offset: 5.9 }).lessThan(0.5)), () => Discard());
     return vec4(select(u.flat.greaterThan(0.5), vec3(0), graded(colour, u)), 1);
   })();
-  setEmissive(material, select(u.flat.greaterThan(0.5), classColour, vec3(0)));
+  setEmissive(material, select(u.flat.greaterThan(0.5), classColour, graded(colour, u).mul(u.canopySkylight)));
   // a crown's rounded top: the normal tipped toward the view's sides by the spires' slope across the screen (a lit
   // and a shaded side), a little: the spires change a pixel or two apart, and a full tilt turned whole slopes from the
   // sun (black far hills)

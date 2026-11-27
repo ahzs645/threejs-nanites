@@ -6,7 +6,7 @@ import {
   uvec2, atomicAdd, atomicStore, atomicLoad, select, max, min, length, dot,
 } from 'three/tsl';
 import { switchPx } from './shading.ts';
-import { CHUNK, CHUNK_SHIFT } from './chunks.ts';
+import { CHUNK, CHUNK_SHIFT, MAX_CHUNKS } from './chunks.ts';
 import {
   FADE_HI, WG, MAX_ITEMS, minU, MAX_DIM, LIST_CAP, RETEST_CAP, IMP_BIT, IMP_ARGS, SPLAT, rotY, makeCounters, SET_STRIDE, ARGS, STATS, ITEM_COUNT, RETEST, SHADOW_TAU_MUL,
 } from './constants.ts';
@@ -203,7 +203,8 @@ export const cullingMethods = {
     const planeValues = Array.from({ length: 6 }, () => new THREE.Vector4());
     const planes = uniformArray<'vec4'>(planeValues, 'vec4');
     // (at least one pair: a stand with no instances still writes its one empty chunk, InstanceChunks.visible)
-    const chunkValues = Array.from({ length: Math.max(1, Math.ceil(this.chunks.count / 2)) }, () => new THREE.Vector4());
+    const chunkCount = this.streamedInstances ? MAX_CHUNKS : this.chunks.count;
+    const chunkValues = Array.from({ length: Math.max(1, Math.ceil(chunkCount / 2)) }, () => new THREE.Vector4());
     const ctr = main ? this.mainCtr : makeCounters(); // (the main view's is shared with the software rasterizer)
     const v: ViewBase = {
       name,
@@ -326,7 +327,9 @@ export const cullingMethods = {
           }
         });
       });
-    })().compute(this.chunks.count * CHUNK, [WG]).setName(`${name} instances`);
+    // The compute node's count also guards its threads in WGSL. A preview starts with zero active chunks,
+    // so use the reserved chunk capacity here and dispatch only the visible chunks in _cull.
+    })().compute((this.streamedInstances ? MAX_CHUNKS : this.chunks.count) * CHUNK, [WG]).setName(`${name} instances`);
 
     const retest = v.retest;
     if (retest) {

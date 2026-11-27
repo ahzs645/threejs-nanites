@@ -179,6 +179,8 @@ export interface NaniteInstances {
   a: Float32Array;
   b: Float32Array;
   firstModel?: number;
+  /** Reserved slots for a changing stand. Only active instances belong to the draw chunks. */
+  capacity?: number;
 }
 
 /** Per-frame counters read back for the HUD and the harness (NaniteRenderer.readStats). */
