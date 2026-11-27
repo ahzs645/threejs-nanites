@@ -18,6 +18,19 @@ test('rich stems preserve broad measured crowns, ground crown base, DBH, forms a
   assert.deepEqual(p.toArray(),[2,100,-3]);assert.deepEqual(s.toArray(),[15,10,15]);
   drawing.setClasses(new Uint8Array([255,128,0,0,255,0]));drawing.flat(true);drawing.transition(500);drawing.flat(false);drawing.setClasses(null);
 });
+test('class colours reach the instances only while the flat class pass is on',()=>{
+  const t={fields,species,count:1,data:[0,0,100,0,10,4,.5,0,20,1,1,0]};
+  const drawing=buildComponents(t);
+  const crown=drawing.group.children.find(o=>o instanceof THREE.InstancedMesh && o.geometry instanceof THREE.ConeGeometry) as THREE.InstancedMesh;
+  const colourOf=()=>{const c=new THREE.Color();crown.getColorAt(0,c);return c.toArray();};
+  const lit=colourOf();
+  drawing.setClasses(new Uint8Array([255,255,255]));
+  assert.deepEqual(colourOf(),lit,'the picture keeps the tree colour while the classes wait for the flat pass');
+  drawing.flat(true);assert.deepEqual(colourOf(),[1,1,1]);
+  drawing.flat(false);assert.deepEqual(colourOf(),lit,'back to the tree colour after the class pass');
+  drawing.flat(true);assert.deepEqual(colourOf(),[1,1,1],'the classes stay set for the next flat pass');
+  drawing.setClasses(null);assert.deepEqual(colourOf(),lit);
+});
 test('large mixed stands have bounded spatial draw batches and conservative bounds',()=>{
   const data:number[]=[];const count=12000;
   for(let i=0;i<count;i++)data.push((i%120)*75,Math.floor(i/120)*75,100,i%9,10+i%20,3+i%12,.5,i%2?0:.5,20+i%30,1,i%3,2);

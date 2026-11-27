@@ -59,16 +59,21 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
       mesh.computeBoundingBox();mesh.computeBoundingSphere();group.add(mesh);batches.push({mesh,normal,flat,rows,colours});
     }
   }
+  // The lit material multiplies by `instanceColor` too, so class colours are painted only while the flat
+  // (class pass) material is on: painted for the whole capture, they drew every envelope tree in its class
+  // colour in the picture itself (white on plain vegetation).
+  let classRgb:Uint8Array|null=null;
+  const paint=(rgb:Uint8Array|null)=>{const color=new THREE.Color();for(const b of batches){b.rows.forEach((s,i)=>{
+    const k=s.ordinal*3;
+    if(rgb)color.setRGB(rgb[k]/255,rgb[k+1]/255,rgb[k+2]/255);else color.fromArray(b.colours,i*3);
+    b.mesh.setColorAt(i,color);
+  });if(b.mesh.instanceColor)b.mesh.instanceColor.needsUpdate=true;}};
   return {group,xy,count:components.length,chunks:tiles.size,draws:batches.length,chunkMeters,naniteTrees:selectStems(t,keep),
     culling(on){for(const b of batches)b.mesh.frustumCulled=on;},
     viewingGap(eye,value){gapEye.value.copy(eye);wedge.value.copy(value);},
     transition(value,eye){cutoff.value=value??1e10;if(eye)viewer.value.copy(eye);},
-    flat(on){flatFlag.value=on?1:0;for(const b of batches)b.mesh.material=on?b.flat:b.normal;},
-    setClasses(rgb){const color=new THREE.Color();for(const b of batches){b.rows.forEach((s,i)=>{
-      const k=s.ordinal*3;
-      if(rgb)color.setRGB(rgb[k]/255,rgb[k+1]/255,rgb[k+2]/255);else color.fromArray(b.colours,i*3);
-      b.mesh.setColorAt(i,color);
-    });if(b.mesh.instanceColor)b.mesh.instanceColor.needsUpdate=true;}},
+    flat(on){flatFlag.value=on?1:0;for(const b of batches)b.mesh.material=on?b.flat:b.normal;paint(on?classRgb:null);},
+    setClasses(rgb){classRgb=rgb;if(flatFlag.value>.5)paint(rgb);},
   };
 }
 /** Prescribed material uses the supplied dimensions and heading; no extra trees are invented. */

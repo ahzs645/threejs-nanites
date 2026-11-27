@@ -200,11 +200,22 @@ const postedKeys = new WeakMap<ScenePackage, string>();
  * Milliseconds of the stages of the last build, final stand and capture, on window.pgmaps.timing (for the trial and
  * PGMaps' time estimate; not in its protocol). `lap(name)` adds the time since the last lap to `name`.
  */
-const stages = () => {
+const stages = (phase = 'build') => {
   let t = performance.now();
   const ms: Record<string, number> = {};
-  return { ms, lap: (name: string): void => { const now = performance.now(); ms[name] = Math.round(((ms[name] ?? 0) + now - t) * 10) / 10; t = now; } };
+  return { ms, lap: (name: string, detail?: Record<string, number | string>): void => {
+    const now = performance.now(); ms[name] = Math.round(((ms[name] ?? 0) + now - t) * 10) / 10;
+    trace(phase, name, ms[name], detail); t = now;
+  } };
 };
+/**
+ * The engine's trace for PGMaps (`{ type: 'pgmaps-engine-trace', phase, stage, ms, detail }`): each stage of a build,
+ * final stand and capture as it finishes, GPU errors and a lost device. PGMaps keeps the last lines where a crash of
+ * this worker's process cannot take them, so a render that kills the tab still names the step it died in.
+ */
+function trace(phase: string, stage: string, ms?: number, detail?: Record<string, number | string>): void {
+  toParent({ type: 'pgmaps-engine-trace', phase, stage, ms: ms ?? null, detail: detail ?? null, at: Date.now() });
+}
 /** When the latest package's message arrived (epoch ms) and the milliseconds the browser took to unpack it. */
 let arrival = { at: 0, unpack: 0, packed: 0 };
 const timing: { show: Record<string, number>; build: Record<string, number>; finalStand: Record<string, number>; capture: Record<string, number> } = { show: {}, build: {}, finalStand: {}, capture: {} };
@@ -222,7 +233,7 @@ async function show(scene: ScenePackage, keyOnly: string | null = null): Promise
     // The same package again: PGMaps posts a view's package before each of its captures (stamped anew, `createdAt`),
     // and tearing the drawing down and building it again was 5 s, the final stand another 5 s. Every number of the
     // package is hashed (postMessage hands over a copy, so there is no identity to compare): alike, the drawing stays.
-    const shown = stages();
+    const shown = stages('show');
     timing.show = shown.ms;
     (shown.ms.arrivedAt = arrival.at), (shown.ms.unpack = arrival.unpack), (shown.ms.packedArrays = arrival.packed);
     let key: string | null = null;
@@ -365,6 +376,7 @@ const progress = {
 function capture(data: unknown, source = false): Promise<CaptureReply> {
   const run = captures.then(async () => {
     const request = readCaptureRequest(data);
+    trace('capture', 'request', undefined, { quality: String((request as { quality?: unknown }).quality ?? ''), standStems: Number((request as { final?: { stand?: { count?: number } } }).final?.stand?.count ?? 0) });
     progress.id = source ? request.id : null;
     progress.source = source;
     try {
@@ -481,6 +493,12 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   });
   await renderer.init();
   if (!(renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend) throw new Error('this example needs WebGPU (compute)');
+  {
+    const device = (renderer.backend as unknown as { device: GPUDevice }).device;
+    trace('gpu', 'device', undefined, { maxBufferSize: device.limits.maxBufferSize, maxStorageBinding: device.limits.maxStorageBufferBindingSize, maxTexture2D: device.limits.maxTextureDimension2D });
+    void device.lost.then((info) => trace('gpu', 'device-lost', undefined, { reason: String(info.reason), message: String(info.message).slice(0, 300) }));
+    device.addEventListener('uncapturederror', (event) => trace('gpu', 'uncaptured-error', undefined, { message: String((event as GPUUncapturedErrorEvent).error?.message ?? event).slice(0, 300) }));
+  }
   const view0 = host.viewport();
   renderer.setPixelRatio(Math.min(view0.pixelRatio, 1.5));
   // (an OffscreenCanvas has no style to size: PGMaps sizes and places the element it handed over)
@@ -677,7 +695,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     imp.receiveShadow = true;
     (imp.material as THREE.NodeMaterial).receivedShadowNode = asReceivedShadow(envr.fadeShadow(treeShade));
     n.group.add(imp, n.splats.build(at, { fadeShadow: (pos: Vec3) => envr.fadeShadow(treeShade, pos), shadow: (pos: Vec3) => envr.fadeShadow(treeShade, pos), fog }), n.buildImpostorShadowMesh(at));
-    lap('naniteRenderer');
+    lap('naniteRenderer', { types: st.types.length, atlasW: at.renderTarget.width, atlasH: at.renderTarget.height, samples: at.renderTarget.samples ?? 0 });
     leanBake(at, () => bakeImpostors(renderer, at, st.types, { bark: st.textures.bark, leaf: st.textures.leaf, barkLayers: st.barkLayers, leafLayers: st.leafLayers, leafAlpha: makeLeafAlpha(st.textures.leaf, attribute('uv', 'vec2')) }, look, n.u.impostorPx.value));
     lap('impostorBake');
     // (the bake's renders done on the GPU before the readback is timed: the readback waits for them anyway)
@@ -1137,7 +1155,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   // The request's stand at real density drawn in place of the package's stems where it reaches (a second Nanite
   // renderer, kept for the next capture of the same stand), the far forest hidden there, the canopy cut-off from the
   // request, the shadow map widened over the frame's near stand, the samples accumulated with the camera held.
-  type FinalDrawing = { key: string; nanite: NaniteRenderer; components: ComponentDrawing; stems: number; stemXY: Float32Array };
+  type FinalDrawing = { key: string; nanite: NaniteRenderer; atlas: ImpostorAtlas; components: ComponentDrawing; stems: number; stemXY: Float32Array };
   let finalDrawing: FinalDrawing | null = null;
   const disposeGroup = (g: THREE.Object3D) => g.traverse((o) => {
     if (o instanceof THREE.Mesh) {
@@ -1152,31 +1170,36 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const standKey = (st: NonNullable<FinalOptions['stand']>, eyeXY: [number, number]): string =>
     contentHash({ fields: st.fields, species: st.species, count: st.count, radiusMeters: st.radiusMeters, bearings: st.bearings, eye: eyeXY, data: st.data });
   const finalStandDrawing = async (st: NonNullable<FinalOptions['stand']>, eyeXY: [number, number]): Promise<FinalDrawing> => {
+    trace('final-stand', 'begin', undefined, { standStems: st.count, packageStems: (plan ? plan.trees : scene.trees).count, radiusM: Math.round(st.radiusMeters) });
     const tKey = performance.now();
     const key = standKey(st, eyeXY);
+    trace('final-stand', 'key', Math.round(performance.now() - tKey));
     timing.capture.standKey = Math.round((performance.now() - tKey) * 10) / 10;
     if (finalDrawing?.key === key) return finalDrawing;
-    if (finalDrawing) {disposeGroup(finalDrawing.nanite.group);disposeGroup(finalDrawing.components.group);}
+    // (its impostor atlas too: two multisampled half-float targets, 3-4 GB of GPU memory at a final stand's 50-60
+    // types; kept until the worker ended, a before and an after render at one place held two)
+    if (finalDrawing) {disposeGroup(finalDrawing.nanite.group);disposeGroup(finalDrawing.components.group);finalDrawing.atlas.renderTarget.dispose();finalDrawing.atlas.normalsTarget.dispose();}
     finalDrawing = null;
-    const made = stages();
+    const made = stages('final-stand');
     timing.finalStand = made.ms;
     const merged0 = mergeStems(plan ? plan.trees : scene.trees, st, eyeXY, (f, x, y) => (f === 'z' ? terrain.heightAt(x, -y) : f === 'tone' ? 0.5 : NaN));
     // (the stand's stems thinned by the cover as the package's are: what leaves the picture leaves the screened pass)
-    made.lap('merge');
+    made.lap('merge', { stems: merged0.count, standStems: st.count, radiusM: Math.round(st.radiusMeters) });
     const thinned = treeKeep ? thinStems(merged0, treeKeep) : { table: merged0, removed: 0 };
     made.lap('thin');
     // (and its stems on burnt ground stood dead, as the package's are)
     const merged = snagStems(thinned.table, covered.rasters, viewYear0, (name) => scene.species?.[name]?.crownRatio).table;
     made.lap('snags');
     state.finalCoverRemoved = thinned.removed;
+    trace('final-stand', 'components-begin', undefined, { merged: merged.count });
     const finalComponents=buildComponents({ fields:merged.fields,species:merged.species,count:merged.count,data:Array.from(merged.data),ids:merged.ids?Array.from(merged.ids):undefined },ditherShift);
     const grown = await buildStand({ ...scene, trees: placeholder(finalComponents.naniteTrees) }, samples);
-    made.lap('buildStand');
-    const { nanite: n } = await naniteOf(grown, Math.max(9000, st.radiusMeters + 1500, liveNanite.u.maxDist.value), made);
+    made.lap('buildStand', { components: finalComponents.count, naniteStems: finalComponents.naniteTrees.count, types: grown.types.length });
+    const { nanite: n, atlas: finalAtlas } = await naniteOf(grown, Math.max(9000, st.radiusMeters + 1500, liveNanite.u.maxDist.value), made);
     n.setDepthSource(sceneRT.depthTexture!, samples);
     const xy = new Float32Array(finalComponents.naniteTrees.count ? grown.instances.a.length / 2 : 0);
     for (let k = 0; k < xy.length / 2; k++) (xy[k * 2] = grown.instances.a[k * 4]), (xy[k * 2 + 1] = -grown.instances.a[k * 4 + 2]);
-    finalDrawing = { key, nanite: n, components: finalComponents, stems: merged.count, stemXY: xy };
+    finalDrawing = { key, nanite: n, atlas: finalAtlas, components: finalComponents, stems: merged.count, stemXY: xy };
     made.lap('finish');
     return finalDrawing;
   };
@@ -1217,7 +1240,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     applyCulling();
     try {
     const final = request.final;
-    const took = stages();
+    const took = stages('capture');
     timing.capture = took.ms;
     progress.begin(request.frames.length, final ? FINAL_WARM + final.samples : IMAGE_FRAMES);
     const tFinal = performance.now();
