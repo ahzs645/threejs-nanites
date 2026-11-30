@@ -4,7 +4,7 @@
 // instance of its rung's type at its own height. The demo's bark and leaf images (public/textures), tinted per
 // species, are the texture arrays. Grown types and loaded images are kept for the page's later packages; the workers
 // that grow them are kept too, and the grown types are kept across page loads in the browser (tree-cache.ts), each
-// checked against a fresh growth before the page trusts the cache. That cache is off unless asked for (`&treecache=1`).
+// checked against a fresh growth before the page trusts the cache (`&treecache=0`: none, and what was kept deleted).
 import * as THREE from 'three/webgpu';
 import { uint, uniformArray } from 'three/tsl';
 import { loadLayer, arrayTexture } from '../../src/textures.ts';
@@ -96,12 +96,14 @@ function grow(job: Omit<GrowJob, 'id'>, id: number): Promise<GrowReply> {
 }
 
 /**
- * The grown types' cache across page loads (tree-cache.ts): off unless the page is opened with `&treecache=1`. It
- * saves about a second of a cold page's build and holds about 120 MB on disk for one scene's types, in every browser
- * profile that opens the page (a capture harness's throwaway profiles among them), so it is for whoever asks for it.
- * A page opened without it deletes what an earlier page stored, so switching it off gives the disk back.
+ * The grown types' cache across page loads (tree-cache.ts): on unless the page is opened with `&treecache=0`. A type
+ * grows and builds its DAG in 0.9-2.7 s of a worker and a capture's package has about 60 (8 more for a final stand),
+ * so a cold build spent most of its CPU growing trees every time PGMaps opened the engine; a hit is an IndexedDB read.
+ * It holds about 120 MB on disk for one scene's types, at most TREE_CACHE_CAP_BYTES (least recently used dropped),
+ * keyed by this build's version and the tree libraries' (tree-cache-key.ts), and the first type of each kind a page
+ * reads is grown afresh and compared before the rest are trusted. `&treecache=0` deletes what earlier pages stored.
  */
-const TREE_CACHE = new URLSearchParams(location.search).get('treecache') === '1';
+const TREE_CACHE = new URLSearchParams(location.search).get('treecache') !== '0';
 if (!TREE_CACHE) dropTreeStore();
 let namespace: string | null = null;
 let opened: Promise<TreeStore | null> | null = null;
@@ -123,6 +125,12 @@ const treeStore = (): Promise<TreeStore | null> => (opened ??= (async () => {
  * GROW_VERSION), the whole cache is emptied and everything is grown.
  */
 const verdicts = new Map<boolean, Promise<boolean>>();
+/**
+ * This build is a commit's, unchanged (its version ends `+<commit>`, vite.config.ts; `-dirty` or none: edited or
+ * unknown): its entries were grown by this very code, so none is grown again to check (two types' growth, 2-4 s of a
+ * warm build). Others check as above.
+ */
+const COMMITTED = typeof __NANITE_VERSION__ === 'string' && /\+[0-9a-f]{7,40}$/.test(__NANITE_VERSION__);
 
 /** A type from the cache when it holds a trusted entry for the job, else grown (and stored). */
 async function cachedOrGrown(job: Omit<GrowJob, 'id'>, id: number): Promise<GrowReply> {
@@ -136,6 +144,8 @@ async function cachedOrGrown(job: Omit<GrowJob, 'id'>, id: number): Promise<Grow
   const held = store.entry(key);
   if (!held) return keep(await grow(job, id));
   const kind = job.look.conifer;
+  // (a build of a committed tree, its commit in the namespace: the code that grew the entry is this code)
+  if (COMMITTED && !verdicts.has(kind)) verdicts.set(kind, Promise.resolve(true));
   let verdict = verdicts.get(kind);
   if (!verdict) {
     const fresh = grow(job, id);

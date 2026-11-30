@@ -9,8 +9,8 @@
 //   &embed: driven by a parent page (an iframe): no overlay, no pointer input, the scene and camera by postMessage.
 //   &env=<json> or &dateTime=2026-07-15T14:00:00-07:00&ground=snow&weather=overcast: an environment (as the message)
 //   &taa=0, &rays=0: switches; &tau=: the clusters' error in pixels (2)
-//   &reuse=0: the same package posted again is rebuilt (else its drawing is kept); &treecache=1: grown trees kept
-//   across page loads (trees.ts; off otherwise, and what was kept is deleted); &bake=plain: the impostor and patch bakes as the library runs them (else lean-bake.ts's passes);
+//   &reuse=0: the same package posted again is rebuilt (else its drawing is kept); &treecache=0: grown trees not kept
+//   across page loads (trees.ts; on otherwise; with 0 what was kept is deleted); &bake=plain: the impostor and patch bakes as the library runs them (else lean-bake.ts's passes);
 //   &atlasdigest: the baked atlases' hashes (the stands' impostors and the far forest's patches) on window.pgmaps.atlasDigests. window.pgmaps.timing: each stage's ms.
 //
 // The postMessage bridge (postMessage(data, '*'); a local trial):
