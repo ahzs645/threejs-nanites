@@ -12,6 +12,7 @@
 import { chromium, type Page } from 'playwright-core';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { gpuCounters, offscreenCanvas } from './gpu-counters.ts';
 import { syntheticOptions, syntheticPackage } from './pgmaps-synthetic.ts';
 import { browserArgs, browserPath } from './browser.ts';
@@ -28,7 +29,24 @@ export interface BenchOptions {
   variants: string[] | null;
 }
 
-const loadPackage = (spec: string): Pkg => (spec.startsWith('synthetic') ? syntheticPackage(syntheticOptions(spec)) : JSON.parse(readFileSync(spec, 'utf8'))) as Pkg;
+const TYPED: Record<string, { BYTES_PER_ELEMENT: number; new (b: ArrayBuffer): ArrayLike<number> }> = { Float64Array, Float32Array, Uint8Array, Uint8ClampedArray, Int32Array, Uint32Array, Uint16Array, Int16Array, Int8Array };
+/** A frozen file: JSON, gzipped or not; typed arrays saved as { type, base64 } (the Drive's replay kit) back to plain arrays (NaN: null). */
+function readFrozen(file: string): Record<string, unknown> {
+  const bytes = readFileSync(file);
+  const revive = (_k: string, v: unknown): unknown => {
+    const o = v as { type?: unknown; base64?: unknown } | null;
+    if (!o || typeof o !== 'object' || typeof o.type !== 'string' || typeof o.base64 !== 'string' || !TYPED[o.type]) return v;
+    const b = Buffer.from(o.base64, 'base64');
+    return Array.from(new TYPED[o.type](b.buffer.slice(b.byteOffset, b.byteOffset + b.length)), (x) => (Number.isNaN(x) ? null : x));
+  };
+  return JSON.parse((file.endsWith('.gz') ? gunzipSync(bytes) : bytes).toString('utf8'), revive) as Record<string, unknown>;
+}
+/** A package: synthetic, a package's JSON, or a replay kit's `{ scene, request, environment }` (its scene). */
+const loadPackage = (spec: string): Pkg => {
+  if (spec.startsWith('synthetic')) return syntheticPackage(syntheticOptions(spec)) as Pkg;
+  const raw = readFrozen(spec);
+  return (raw.scene ?? raw) as Pkg;
+};
 
 /** Serves `packages` (name -> package) at /pgmaps-bench/<name>.json and installs the counters (and the stand-in canvas). */
 async function prepare(page: Page, packages: Record<string, Pkg>, swiftshader: boolean): Promise<void> {
@@ -68,10 +86,11 @@ const captureRequest = (page: Page, final: { radius: number; perHa: number; samp
 
 /** A frozen request's frames scaled, its stand dropped unless `final`; its environment, if it came with one. */
 function givenRequest(file: string, scale: number, final: boolean): { request: Record<string, unknown>; environment: unknown } {
-  const raw = JSON.parse(readFileSync(file, 'utf8')) as { request?: Record<string, unknown>; environment?: unknown } & Record<string, unknown>;
+  const raw = readFrozen(file) as { request?: Record<string, unknown>; environment?: unknown } & Record<string, unknown>;
   const request = { ...(raw.request ?? raw) } as Record<string, unknown> & { frames: Array<{ width: number; height: number }>; stand?: unknown; quality?: unknown };
   request.frames = request.frames.map((f) => ({ ...f, width: Math.round(f.width * scale), height: Math.round(f.height * scale) }));
   if (!final) (delete request.stand, delete request.quality);
+  delete request.timeLeftMs; // (a recorded caller's deadline: long past by the time the bench draws it)
   request.id = `bench-${Date.now().toString(36)}`;
   return { request, environment: raw.environment ?? null };
 }
