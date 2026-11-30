@@ -73,6 +73,14 @@ loading
 
 the library
   --pgmaps=<file>    replay a frozen scene JSON at --url=<engine page>; test resizing and reload, save captures
+  --pgmapsbench=<file|synthetic[:near,km,species]>   the PGMaps scene page timed with a package (harness/pgmaps-bench.ts):
+                     --pgmapsruns=build,capture,final,relive,cache  stages, captures, the live view across a capture,
+                     the tree cache cold/warm; GPU passes and texture bytes; tools/out/pgmaps-<run>.json (and .png)
+                     --pgmapsframes=8  an active capture's renders;  --timeout=N  SwiftShader runs take many minutes
+                     --pgmapsrequest=<file>  a frozen capture request (or { request, environment }) for capture/final;
+                     --pgmapsscale=0.5  its frames' sizes; --pgmapsvariants="js1|js2"  page code run before each capture
+  --swiftshader      no GPU here: WebGPU on SwiftShader and a stand-in canvas (times are SwiftShader's; compare counts,
+                     bytes and images). HARNESS_CHROME=<path> runs that browser instead of Playwright's
   --example[=gltf]   the library's example page (examples/<name>.html) instead of the demo: its stats line after
                      --frames frames and tools/out/example-<name>.png (harness/example.ts)
 
@@ -135,6 +143,13 @@ export function parseOptions(argv: string[]) {
     verbose: Boolean(args.verbose),
     example: args.example === undefined ? null : args.example === true ? 'gltf' : String(args.example),
     pgmaps: typeof args.pgmaps === 'string' ? args.pgmaps : null,
+    pgmapsbench: typeof args.pgmapsbench === 'string' ? args.pgmapsbench : null,
+    pgmapsruns: String(args.pgmapsruns ?? 'build').split(','),
+    pgmapsframes: Number(args.pgmapsframes ?? 8),
+    swiftshader: Boolean(args.swiftshader),
+    pgmapsrequest: typeof args.pgmapsrequest === 'string' ? args.pgmapsrequest : null,
+    pgmapsscale: Number(args.pgmapsscale ?? 1),
+    pgmapsvariants: typeof args.pgmapsvariants === 'string' ? args.pgmapsvariants.split('|') : null,
   };
   return { ...base, timeout: base.timeout ?? expectedSeconds(base) };
 }

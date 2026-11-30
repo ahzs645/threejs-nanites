@@ -7,10 +7,18 @@
 //   node tools/img.ts zoom  <unzoomed.png> <zoomed.png> <z> [out.png]   the same view through the z x right-mouse zoom
 //                                                         (the screen's centre 1/z, tan-space exact): mean colours of both
 //                                                         (the zoomed one box-filtered to the crop's size); out.png: side by side
+//   node tools/img.ts bands <frame.png...>   far-forest texture by distance band (harness/bands.ts), from each frame's
+//                                                         .depth.f32 and .screened.rgba beside it (--pgmapsbench captures)
+//   node tools/img.ts water <frame.png...> [--size=900x268] [--out=p.png]   a capture's frames joined and resized as the
+//                                                         water trial measured them (harness/panorama.ts): each box's luma,
+//                                                         row contrast, RGB and percentiles
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { PNG } from 'pngjs';
 import { meanColour, crop, HUD } from './harness/images.ts';
+import { WATER_BOXES, boxStats, joinFrames, resize } from './harness/panorama.ts';
+import { bandStats } from './harness/bands.ts';
+import { existsSync } from 'node:fs';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = Object.fromEntries(rest.filter((a) => a.startsWith('--')).map((a) => a.slice(2).split('=')));
@@ -20,7 +28,22 @@ const rectOf = (s: string): { x: number; y: number; w: number; h: number } => {
   return { x, y, w, h };
 };
 
-if (cmd === 'mean') {
+if (cmd === 'bands') {
+  const frames = files.map((f) => {
+    const base = f.replace(/\.png$/, '');
+    return { png: readFileSync(f), depth: readFileSync(`${base}.depth.f32`), screened: existsSync(`${base}.screened.rgba`) ? readFileSync(`${base}.screened.rgba`) : null };
+  });
+  for (const row of bandStats(frames)) console.log(JSON.stringify(row));
+} else if (cmd === 'water') {
+  const [w, h] = (flags.size ?? '900x268').split('x').map(Number);
+  const img = resize(joinFrames(files.map((f) => readFileSync(f))), w, h);
+  for (const [name, box] of Object.entries(WATER_BOXES)) console.log(`${name.padEnd(15)} ${JSON.stringify(boxStats(img, box))}`);
+  if (flags.out) {
+    const png = new PNG({ width: w, height: h });
+    for (let i = 0; i < w * h; i++) for (let c = 0; c < 4; c++) png.data[i * 4 + c] = c === 3 ? 255 : img.rgb[i * 3 + c];
+    writeFileSync(flags.out, PNG.sync.write(png));
+  }
+} else if (cmd === 'mean') {
   const rect = flags.rect ? rectOf(flags.rect) : null;
   for (const f of files) {
     const c = meanColour(readFileSync(f), rect);

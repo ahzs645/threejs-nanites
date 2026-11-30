@@ -21,6 +21,7 @@ import { typeMatch } from './harness/typematch.ts';
 import { lodCheck } from './harness/lodcheck.ts';
 import { runExample } from './harness/example.ts';
 import { runPgmapsReplay } from './harness/pgmaps.ts';
+import { runPgmapsBench } from './harness/pgmaps-bench.ts';
 import { status, at } from './harness/status.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,9 +64,22 @@ if (opts.load) {
   await server?.close();
   process.exit(code);
 }
+if (opts.pgmapsbench) {
+  // --pgmapsbench: the PGMaps scene page timed with a package (see harness/pgmaps-bench.ts); its own browsers
+  let code = 0;
+  try {
+    await runPgmapsBench(url, opts.pgmapsbench, { width: opts.width, height: opts.height, query: opts.query, swiftshader: opts.swiftshader, runs: opts.pgmapsruns, frames: opts.pgmapsframes, request: opts.pgmapsrequest, scale: opts.pgmapsscale, variants: opts.pgmapsvariants }, outDir, root);
+  } catch (e) {
+    console.error('HARNESS ERROR:', e instanceof Error ? e.message : e);
+    code = 1;
+  }
+  clearTimeout(watchdog);
+  await server?.close();
+  process.exit(code);
+}
 if (opts.example || opts.pgmaps) {
   // --example: the library's example page instead of the demo (see harness/example.ts)
-  const browser = await launchBrowser();
+  const browser = await launchBrowser(opts.swiftshader);
   let code = 0;
   try {
     const { page, logs, failed } = await openPage(browser, opts);
@@ -84,7 +98,7 @@ if (opts.example || opts.pgmaps) {
   await Promise.race([Promise.all([browser.close(), server?.close()]), new Promise((r) => setTimeout(r, 5000))]);
   process.exit(code);
 }
-const browser = await launchBrowser();
+const browser = await launchBrowser(opts.swiftshader);
 let exitCode = 0;
 try {
   const { page, logs, failed } = await openPage(browser, opts);

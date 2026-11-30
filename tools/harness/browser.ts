@@ -6,6 +6,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize } from 'node:path';
+import { offscreenCanvas } from './gpu-counters.ts';
 
 /**
  * Points TEMP/TMP at tools/tmp/browser/run-<pid> (Playwright puts the browser profile in os.tmpdir(), which reads
@@ -71,21 +72,31 @@ export async function startStatic(dir: string): Promise<{ url: string; close: ()
   return { url: 'http://127.0.0.1:5299/', close: () => new Promise((r) => server.close(() => r())) };
 }
 
-function gpuArgs(): string[] {
+/**
+ * The browser's flags: the real GPU, or with `swiftshader` (--swiftshader: a machine with no GPU) WebGPU on
+ * SwiftShader's Vulkan, no surface, no GPU watchdog (its frames take seconds). Pair it with gpu-counters.ts's
+ * stand-in canvas: SwiftShader can't make a WebGPU canvas's swap chain.
+ */
+export function browserArgs(swiftshader = false): string[] {
+  if (swiftshader) return ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--disable-vulkan-surface', '--disable-gpu-watchdog'];
   // (autoplay: --probe=music starts the track from a synthetic event; nothing else plays sound)
   const a = ['--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu', '--enable-features=WebGPU', '--autoplay-policy=no-user-gesture-required'];
   if (process.platform === 'win32') a.push('--use-angle=d3d11');
   return a;
 }
 
-/** A headless browser with WebGPU: Playwright's Chromium, else the installed Edge, else Chrome. */
-export async function launchBrowser(): Promise<Browser> {
+/** HARNESS_CHROME: a browser executable to run instead of Playwright's (one whose version Playwright did not download). */
+export const browserPath = (): string | undefined => process.env.HARNESS_CHROME || undefined;
+
+/** A headless browser with WebGPU: HARNESS_CHROME, else Playwright's Chromium, else the installed Edge, else Chrome. */
+export async function launchBrowser(swiftshader = false): Promise<Browser> {
   const fails: string[] = [];
-  for (const channel of ['chromium', 'msedge', 'chrome']) {
+  const executablePath = browserPath();
+  for (const channel of executablePath ? [undefined] : ['chromium', 'msedge', 'chrome']) {
     try {
       // (HARNESS_HEADED=1: a visible window, so frames are presented and the desktop composites them: frame pacing and
       // queueing as a person sees them. npm run remote -- --headed starts it on the test PC's desktop)
-      return await chromium.launch({ headless: process.env.HARNESS_HEADED !== '1', channel, args: gpuArgs() });
+      return await chromium.launch({ headless: process.env.HARNESS_HEADED !== '1', channel, executablePath, args: browserArgs(swiftshader) });
     } catch (e) {
       fails.push(`${channel}: ${String(e instanceof Error ? e.message : e).split('\n')[0]}`);
     }
@@ -99,9 +110,10 @@ export async function launchBrowser(): Promise<Browser> {
  */
 export async function openPage(
   browser: Browser,
-  { width, height, dpr = 1, verbose }: { width: number; height: number; dpr?: number; verbose: boolean },
+  { width, height, dpr = 1, verbose, swiftshader = false }: { width: number; height: number; dpr?: number; verbose: boolean; swiftshader?: boolean },
 ): Promise<{ page: Page; logs: string[]; failed: () => boolean }> {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr });
+  if (swiftshader) await page.addInitScript(offscreenCanvas); // (no swap chain there: gpu-counters.ts)
   const logs: string[] = [];
   const seen = new Set();
   let failed = false;

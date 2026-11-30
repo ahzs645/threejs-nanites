@@ -39,6 +39,10 @@ is about using it well.
 | `harness/images.ts` | screenshot measures: mean colour, tree-pixel colour, tile luminance, heatmaps, crops |
 | `img.ts` | command line for those: `node tools/img.ts mean tools/out/*.png`, `... crop in.png out.png x,y,w,h 4`, `... diff a.png b.png [where.png]` (pixels that differ: an A/B that should match), `... zoom unzoomed.png zoomed.png 5 [side.png]` (the screen's centre vs the same view through `--zoom=5`, filtered in linear light, the HUD left out: how far things look against what they are up close) |
 | `probes/` | page-side measures (`--probe=<name>`), see `probes/README.md` |
+| `harness/pgmaps-bench.ts` | `--pgmapsbench=<package.json or synthetic>`: the PGMaps scene page timed as PGMaps drives it (`--pgmapsruns=build,capture,final,relive,cache`): build stages, captures (each frame's PNG, linear depth and screened pass), the live view kept across a capture, the tree cache cold/warm; GPU passes and texture bytes (`gpu-counters.ts`); `--pgmapsrequest=` a frozen capture request, `--pgmapsvariants=` page code per capture |
+| `harness/pgmaps-synthetic.ts` | the synthetic package (terrain, near stems, aggregate far stems, an opening) |
+| `harness/gpu-counters.ts` | page-side counters (passes, submits, texture bytes) and the stand-in canvas `--swiftshader` needs |
+| `harness/panorama.ts`, `harness/bands.ts` | `img.ts water` (the water trial's boxes on frames joined and resized as Pillow does) and `img.ts bands` (far-forest texture by distance band from a capture's depth, as results.md's metrics) |
 
 Output in `tools/out/`: `<view>.png` (A/B: `<view>@<k>.png`), `report.json`, `console.log` (the page console),
 heatmaps `sweep-*.png` / `dolly-*.png`, probe images `<probe>-<view>.png`.
@@ -117,6 +121,23 @@ npx vite build && npm run harness -- --dist --example           # the library al
 - Debug URL parameters worth knowing (see `src/main.ts`, `src/lighting.ts`, `src/nanite-lib/gpu/`): `imppx` (impostor size threshold, 0 = no impostors),
   `occ=0` (no occlusion culling), `farall=1` (far-field shading everywhere, to calibrate it), `tau`, `shadows=0`,
   `debug=1|2|3` (cluster / DAG level / tree colours), `wind=0`, `trees=N`.
+
+## No GPU (`--swiftshader`)
+
+On a machine without a GPU (a cloud container), `--swiftshader` runs WebGPU on SwiftShader's Vulkan and draws the
+canvas into a stand-in texture: SwiftShader cannot make a WebGPU canvas's swap chain (`Could not find
+SharedImageBackingFactory ... WebgpuSwapChainTexture`, then every `onSubmittedWorkDone` rejects with "A valid external
+Instance reference no longer exists"). `HARNESS_CHROME=<path>` runs a browser Playwright did not download. Frames take
+seconds: give `--timeout` minutes, keep `--size` small, and compare stages, counts, bytes and images, never ms. Don't
+edit the sources while a run uses the dev server (Vite reloads the page): serve a copy and pass `--url`.
+
+```bash
+HARNESS_CHROME=... npm run harness -- --swiftshader --size=480x270 --pgmapsbench=synthetic:1500,3,2 --pgmapsruns=build,capture,relive --timeout=2400
+npm run harness -- --swiftshader --pgmapsbench=<scene.json> --pgmapsruns=capture --pgmapsrequest=<request.json> --pgmapsscale=0.5 \
+  --pgmapsvariants="pgmaps.debug.water.photoGain.value=0.5|pgmaps.debug.water.photoGain.value=0.7"   # one build, a capture per variant
+node tools/img.ts water tools/out/pgmaps-capture@0-{0,1,2}.png        # the water trial's boxes
+node tools/img.ts bands tools/out/pgmaps-capture-*.png                 # far forest by distance band
+```
 
 ## Remote test PC
 
