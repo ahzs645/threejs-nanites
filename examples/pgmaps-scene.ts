@@ -128,6 +128,8 @@ const FINAL_WARM = 6;
 /** The stand's own trees take the look's grade from here to there (m from the eye). */
 const GRADE_FROM = 1200, GRADE_TO = 4000;
 const FINAL_SHADOW_HALF = 600;
+/** `&watchdogscale=`: the capture stages' limits times this (capture-clock.ts; a software GPU's frames take minutes). */
+const WATCHDOG_SCALE = Math.max(0.01, Number(new URLSearchParams(location.search).get('watchdogscale') ?? 1) || 1);
 
 // (a worker's location is its script's address, with the options PGMaps put on it: `?embed&treecache=1`)
 const params = new URLSearchParams(location.search);
@@ -1141,7 +1143,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   let deadline: number | null = null;
   const watched = <T>(p: Promise<T>, stage: Stage): Promise<T> => {
     if (stage !== 'frame') trace('capture', `wait ${stage}`);
-    return watchdog(p, stage, stageLimit(stage, performance.now(), deadline));
+    return watchdog(p, stage, stageLimit(stage, performance.now(), deadline) * WATCHDOG_SCALE);
   };
   /** The GPU done with everything submitted (a flat pass's draws), under the frame watchdog. */
   const settle = (): Promise<unknown> => watched(device.queue.onSubmittedWorkDone(), 'frame');

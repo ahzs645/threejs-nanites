@@ -161,6 +161,7 @@ export async function runPgmapsBench(url: string, spec: string, o: BenchOptions,
       await page.goto(pageUrl(url, 'pkg', run === 'final' ? `${query}&standRadius=2000` : query), { waitUntil: 'commit', timeout: 0 });
       await drawnAt(page, x0, run === 'build' ? 1 : 10);
       const built = { seconds: (Date.now() - t0) / 1000, ...(await state(page)) };
+      if (built.error) throw new Error(`the package did not build: ${String(built.error)}`);
       if (run === 'build') save(run, built);
       else {
         const final = run === 'final' ? { radius: 2000, perHa: 300, samples: 2 } : null;
