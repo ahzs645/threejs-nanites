@@ -7,10 +7,14 @@
 //   - the bakes clear the depth before each tile with `renderer.clearDepth()`, a render pass of its own. The clear is
 //     held and done by the tile's own render (its depth attachment's load, the colour kept).
 // For the impostor atlas this was 0.4 s and 0.6-1 s of GPU time a build on the Hwy 31 scene (the atlases' bytes and
-// coverage scales the same, `&atlasdigest`). `&bake=plain`: the bakes as they were.
+// coverage scales the same, `&atlasdigest`). `&bake=plain`: the bakes as they were. `releaseBake` then frees what only the
+// bake drew with (`&bakememory=keep` keeps it).
 import * as THREE from 'three/webgpu';
 
-const PLAIN = new URLSearchParams(location.search).get('bake') === 'plain';
+const params = new URLSearchParams(location.search);
+const PLAIN = params.get('bake') === 'plain';
+/** `&bakememory=keep`: the bakes' targets as before `withBakeDepth` and `releaseBake` (everything kept). */
+const KEEP = params.get('bakememory') === 'keep';
 
 /** Runs `bake` (synchronous renders into `targets`) with one mip chain a target at the end and no depth-clear passes. */
 export function leanBake(renderer: THREE.WebGPURenderer, targets: THREE.RenderTarget[], bake: () => void): void {
@@ -54,4 +58,47 @@ export function leanBake(renderer: THREE.WebGPURenderer, targets: THREE.RenderTa
       backend.generateMipmaps(t.texture);
     }
   }
+}
+
+/** Bytes a texel of the formats the bakes use (a depth24plus counted as 4). */
+const TEXEL_BYTES: Record<string, number> = { rgba16float: 8, rgba8unorm: 4, 'rgba8unorm-srgb': 4, depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4, depth16unorm: 2 };
+
+/**
+ * Gives an atlas's render targets an explicit depth texture before its bake, so `releaseBake` can free it after.
+ * (The same format and sample count three.js would make for `depthBuffer: true`: the same pipelines.)
+ */
+export function withBakeDepth(...targets: THREE.RenderTarget[]): void {
+  if (KEEP) return;
+  for (const t of targets) if (!t.depthTexture) t.depthTexture = new THREE.DepthTexture(t.width, t.height);
+}
+
+/**
+ * After a bake (and its readbacks): frees what only the bake drew with, the targets' multisampled colour and their
+ * depth, and keeps the resolved, mipmapped colour the impostors and patches sample. A stand's impostor atlas is two
+ * 8192 x 3584-4096 half-float targets at 4 samples: per target about 0.9-1.1 GB of multisampled colour and 0.45-0.5 GB
+ * of multisampled depth next to its 0.3 GB of resolved colour and mips, and the live and a final stand's atlases are
+ * held at once through a final capture. The targets are never drawn into again (a new bake makes a new atlas).
+ * Returns the bytes freed (as the textures were described: what the driver holds may differ).
+ */
+export function releaseBake(renderer: THREE.WebGPURenderer, targets: THREE.RenderTarget[]): number {
+  if (KEEP) return 0;
+  const backend = renderer.backend as unknown as { get: (o: object) => { msaaTexture?: GPUTexture; texture?: GPUTexture } };
+  const size = (g: GPUTexture): number => g.width * g.height * g.depthOrArrayLayers * g.sampleCount * (TEXEL_BYTES[g.format] ?? 4);
+  let freed = 0;
+  for (const t of targets) {
+    for (const tex of t.textures) {
+      const data = backend.get(tex);
+      if (!data.msaaTexture) continue;
+      freed += size(data.msaaTexture);
+      data.msaaTexture.destroy();
+      delete data.msaaTexture;
+    }
+    const depth = t.depthTexture;
+    if (depth) {
+      const g = backend.get(depth).texture;
+      if (g) freed += size(g);
+      depth.dispose();
+    }
+  }
+  return freed;
 }

@@ -19,7 +19,7 @@
 import * as THREE from 'three/webgpu';
 import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
 import { chunkPatchMesh } from './patch-chunks.ts';
-import { leanBake } from './lean-bake.ts';
+import { leanBake, releaseBake, withBakeDepth } from './lean-bake.ts';
 import {
   Fn, If, Discard, attribute, cameraPosition, cameraViewMatrix, cross, float, vec2, vec3, vec4, normalize, positionGeometry, positionWorld,
   select, texture, uniform, uniformArray, varying, clamp, asin, abs, dot, mix, max, min, fract, floor, length, smoothstep, uint, atan, screenCoordinate,
@@ -93,6 +93,7 @@ export async function bakePatches(renderer: THREE.WebGPURenderer, typeAtlas: Imp
     type: THREE.UnsignedByteType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
   });
   const albedo = make(), normals = make();
+  withBakeDepth(albedo, normals);
   const frameH = PATCH_ELEVATIONS.map((e) => BELOW + PATCH_METERS * Math.sin(e * DEG) + BAKE_HEIGHT * 1.35 * Math.cos(e * DEG) + 2);
   const slotOf = Array.from({ length: speciesCount }, () => 0);
   species.forEach((s, k) => (slotOf[s.species] = k));
@@ -204,6 +205,7 @@ export async function bakePatches(renderer: THREE.WebGPURenderer, typeAtlas: Imp
   renderer.setClearColor(prev.clear, prev.alpha);
   albedoMat.dispose();
   normalMat.dispose();
+  releaseBake(renderer, [albedo, normals]); // (their depth: only the bake drew with it)
 
   // the mean albedo where trees are, per species (the canopy surface's colour: no step at the switch)
   const meanAlbedo: PatchAtlas['meanAlbedo'] = Array.from({ length: speciesCount }, () => null);

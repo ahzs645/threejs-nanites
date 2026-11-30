@@ -81,7 +81,7 @@ import * as THREE from 'three/webgpu';
 import { buildComponents, buildTreated, type ComponentDrawing } from './pgmaps/component-mesh.ts';
 import { dissolvePixels, readRenderOptions, renderOptionsFromUrl, type RenderOptions } from './pgmaps/render-options.ts';
 import { AdapterNaniteRenderer } from './pgmaps/adapter-renderer.ts';
-import { leanBake } from './pgmaps/lean-bake.ts';
+import { leanBake, releaseBake, withBakeDepth } from './pgmaps/lean-bake.ts';
 import { FramePacing } from './pgmaps/frame-pacing.ts';
 import { attribute, float, vec2, vec3, vec4, mix, hash, clamp, dot, positionWorld, select, texture, uniform, smoothstep, length, cameraPosition } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -710,6 +710,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     });
     n.group.add(n.sw.buildResolveMesh({ fadeShadow: (pos: Vec3) => envr.fadeShadow(treeShade, pos), fog }));
     const at = createAtlas(st.types.length);
+    withBakeDepth(at.renderTarget, at.normalsTarget);
     const imp = n.buildImpostorMesh(at, st.types.map(() => ({ side: [1, 1, 1] as [number, number, number], top: [1, 1, 1] as [number, number, number] })));
     imp.receiveShadow = true;
     (imp.material as THREE.NodeMaterial).receivedShadowNode = asReceivedShadow(envr.fadeShadow(treeShade));
@@ -725,6 +726,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     // (of which: waiting for the atlas's readback, the bake's GPU work before it, and the coverage worker)
     if (at.coverage.ms) (ms.coverageReadback = Math.round(at.coverage.ms.readback)), (ms.coverageWork = Math.round(at.coverage.ms.work));
     if (params.has('atlasdigest')) (atlasDigests[st === stand ? 'live' : 'final'] = await atlasDigest(at));
+    // (the bake's multisampled colour and depth: 2.8 GB of an 8192 x 3584 atlas's 3.4 GB, never drawn into again)
+    ms.bakeBytesFreed = releaseBake(renderer, [at.renderTarget, at.normalsTarget]);
     n.impostorsBaked(at, st.types.map(() => [1, 1] as [number, number]));
     n.splats.enabled.value = 1;
     return { nanite: n, atlas: at };
