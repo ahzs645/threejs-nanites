@@ -90,6 +90,7 @@ import {
   IMPOSTOR_CUT, PHASE2_LAYER, CLASS_DEBUG, ditherShift, impMinPx, impExact, type ImpostorAtlas, type NaniteLook, type Float, type Vec3,
 } from '../src/nanite-lib/index.ts';
 import { TAA } from '../src/taa.ts';
+import { Precompile } from '../src/warmup.ts';
 import { GodRays } from '../src/godrays.ts';
 import { detailPos } from '../src/planet.ts';
 import { reliefSteps } from '../src/ground/relief.ts';
@@ -1463,6 +1464,24 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     return syntheticStand(scene.trees, [req.position[0], req.position[1]], Number(params.get('standRadius') ?? 6500), [from, to], perHectare);
   };
 
+  // `&precompile=1`: the shaders compiled ahead of the first frame, side by side (src/warmup.ts's Precompile): three.js
+  // otherwise compiles each pipeline as it first draws or dispatches with it, one after another. Every visible mesh for
+  // the main view, and the stand's culling and software-raster passes by a dry run (dispatching off). Off by default
+  // until measured on a GPU: under SwiftShader (synthetic package) it made 30 render and 37 compute pipelines where the
+  // first frames make 24 and 30, and took 18.3 s + a 2.3 s first frame against a 10.8 s first frame without it; the
+  // demo's own precompile paid off on GPUs, where Chrome compiles async pipelines in parallel (`npm run remote`).
+  if (params.get('precompile') === '1') {
+    const pre = new Precompile(renderer, three, camera, sceneRT, null as unknown as THREE.MRTNode);
+    pre.add(three);
+    const computes = pre.addComputes(() => {
+      nanite.update(camera, size, 0, envr.sun.shadow.camera);
+      nanite.rasterize(camera, size.x, size.y);
+    });
+    await pre.done();
+    renderer.setRenderTarget(null);
+    built.lap('precompile', { renders: pre.times.length - computes, computes });
+    await checkpoint('precompile');
+  }
   renderer.setAnimationLoop(frame);
 
   return {
