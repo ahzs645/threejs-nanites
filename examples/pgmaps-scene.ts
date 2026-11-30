@@ -127,6 +127,8 @@ const VERSION = typeof __NANITE_VERSION__ === 'string' ? __NANITE_VERSION__ : 'u
 const FINAL_WARM = 6;
 /** The stand's own trees take the look's grade from here to there (m from the eye). */
 const GRADE_FROM = 1200, GRADE_TO = 4000;
+/** The span the grade eases in over, as uniforms (window.pgmaps.debug.gradeSpan, for calibrating). */
+const gradeSpan = (): { from: THREE.UniformNode<'float', number>; to: THREE.UniformNode<'float', number> } => ({ from: uniform(GRADE_FROM), to: uniform(GRADE_TO) });
 const FINAL_SHADOW_HALF = 600;
 /** `&watchdogscale=`: the capture stages' limits times this (capture-clock.ts; a software GPU's frames take minutes). */
 const WATCHDOG_SCALE = Math.max(0.01, Number(new URLSearchParams(location.search).get('watchdogscale') ?? 1) || 1);
@@ -490,11 +492,11 @@ async function loadScene(): Promise<ScenePackage> {
  * the crowns when the ground is snowy. No wind: the stand stands still (the parent compares frames, and the water's
  * reflection renders the stand without the scene target's motion output, which a wind's MRT output would need).
  */
-function standLook(snow: THREE.UniformNode<'float', number>, grade: LookGrade): NaniteLook {
+function standLook(snow: THREE.UniformNode<'float', number>, grade: LookGrade, span: ReturnType<typeof gradeSpan>): NaniteLook {
   // the look's grade (stand-patches.ts), eased in with distance: the far stand reads as the far forest does
   const far = (c: Vec3): Vec3 => {
     const y = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    const k = smoothstep(GRADE_FROM, GRADE_TO, length(positionWorld.sub(cameraPosition)));
+    const k = smoothstep(span.from, span.to, length(positionWorld.sub(cameraPosition)));
     return mix(c, mix(vec3(y, y, y), c, grade.chroma).mul(grade.tint), k);
   };
   const dusted = (c: Vec3): Vec3 => far(mix(c, vec3(0.78, 0.81, 0.86).mul(dot(c, vec3(0.3, 0.59, 0.11)).mul(2).add(0.55)), snow.mul(0.2)));
@@ -639,6 +641,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const masks = buildMasks(scene, terrain.bounds, terrain.farBounds, viewYear0);
   built.lap('masks');
   const groundGrade = coverGrade();
+  /** The far forest's grade (stand-patches.ts): its slabs, canopy, the stand past GRADE_FROM and the ground between. */
+  const grade = lookGrade(), span = gradeSpan();
   setCoverGrade(groundGrade, env0.look ?? 'via', viewYear0);
   const samples = 1; // (TAA: leaves by coverage against a moving dither; see src/webgpu-start.ts)
   // the far forest's plan: the package's aggregate stems (each for hundreds of trees) leave the stand, real-crown
@@ -652,7 +656,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const patchRungs = plan?.extra ?? [];
   const liveRungs = scene.liveTreeTiles ? scene.trees.species.flatMap((_, species) => LIVE_RATIOS.map((ratio) => ({ species, ratio }))) : [];
   const [floor, stand] = await Promise.all([
-    floorMaterial({ masks, snow: envr.snow, wet: envr.wet, fadeShadow: (far) => envr.fadeShadow(far), coverGrade: groundGrade }),
+    floorMaterial({ masks, snow: envr.snow, wet: envr.wet, fadeShadow: (far) => envr.fadeShadow(far), coverGrade: groundGrade,
+      ...(params.get('groundgrade') !== '0' ? { farGrade: { ...grade, ...span } } : {}) }),
     buildStand({ ...scene, trees: scene.liveTreeTiles ? liveComponents.naniteTrees : placeholder(liveComponents.naniteTrees) },
       samples, [...patchRungs, ...liveRungs]),
   ]);
@@ -673,9 +678,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   three.add(particles.mesh);
 
   // ---------------------------------------------------------------- the stand
-  const grade = lookGrade();
   setGrade(grade, env0.look ?? 'via');
-  const look = standLook(envr.snow, grade);
+  const look = standLook(envr.snow, grade, span);
   const { types } = stand;
   // (every stem drawn however far: a capture's package carries them kilometres out)
   const { fields: treeFields, data: treeData, count: treeCount } = scene.trees;
@@ -849,7 +853,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   let fps = 0, lastFrame = performance.now();
   const state: Record<string, unknown> & { frames: number; ready: boolean } = {
     frames: 0, nanite, camera, controls, scene: three, ready: false, residual: stand.residual, buildMs: 0, environment: null, cover: coverReport, timing, atlasDigests,
-    debug: { envr, rays, taa, terrain, reliefSteps, noShadows: false, noRays: false },
+    debug: { envr, rays, taa, terrain, reliefSteps, water: water?.u ?? null, grade, gradeSpan: span, noShadows: false, noRays: false },
   };
   host.expose({ pgmaps: state });
   setEnvironment(env0);

@@ -17,7 +17,7 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, texture, positionWorld, cameraPosition, cameraViewMatrix, normalWorld, float, vec2, vec3, vec4, mix, smoothstep,
-  mx_noise_float, select, max, min, clamp, sqrt, fract, log2, length, pow, abs,
+  mx_noise_float, select, max, min, clamp, sqrt, fract, log2, length, pow, abs, dot,
 } from 'three/tsl';
 import { reliefUv } from '../../src/ground/relief.ts';
 import { FLOOR_TILE, HEIGHT_CM, type PBRData } from '../../src/ground/floor-maps.ts';
@@ -73,6 +73,11 @@ export interface FloorInputs {
   fadeShadow: (far: Float) => unknown;
   /** The look's grade of the natural cover's colours (cover-shading.ts). */
   coverGrade: CoverGrade;
+  /**
+   * The far forest's grade (stand-patches.ts lookGrade: chroma kept and a tint), eased in over the stand trees' own
+   * span: the ground between the far crowns graded as the crowns and slabs over it are.
+   */
+  farGrade?: { chroma: THREE.UniformNode<'float', number>; tint: THREE.UniformNode<'vec3', THREE.Vector3>; from: THREE.UniformNode<'float', number>; to: THREE.UniformNode<'float', number> };
 }
 
 export async function floorMaterial(o: FloorInputs): Promise<THREE.MeshStandardNodeMaterial> {
@@ -293,6 +298,10 @@ export async function floorMaterial(o: FloorInputs): Promise<THREE.MeshStandardN
     if (burn) {
       const trunks = smoothstep(0.05, 0.5, screenNoise(vq, vfoot, vdist, { px: 1, stretch: 7, minCell: 3, offset: 141 }).negate());
       stand.assign(mix(stand, mix(burntGround.mul(0.9), gradedCover(bc(B.snag), o.coverGrade), trunks.mul(0.5)), wBurn));
+    }
+    if (o.farGrade) {
+      const g = o.farGrade, y = dot(stand, vec3(0.2126, 0.7152, 0.0722));
+      stand.assign(mix(stand, mix(vec3(y, y, y), stand, g.chroma).mul(g.tint), smoothstep(g.from, g.to, dist)));
     }
     colour.assign(mix(mix(stand, cutLook, farOpen), colour, inGrid));
     // the skyline's sea (cover 5 past the grids whose water is polygons: terrain.ts levels it): a dark slate surface

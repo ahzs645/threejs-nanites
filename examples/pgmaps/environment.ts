@@ -38,6 +38,15 @@ const WEATHER: Record<Environment['weather'], Look> = {
 const DEFAULT_COVERAGE = 0.18;
 /** A visibility at or past this (km) is no haze at all (PGMaps' `NO_HAZE_KM`). */
 export const NO_HAZE_KM = 1000;
+/**
+ * The VIA look's own lightening with distance (km of Koschmieder visibility, from its haze start at 8 km), whatever the
+ * weather's visibility: the consultants' renders lighten past ~8 km even when drawn with "No haze" (the 40-case library:
+ * luminance 57 -> 69 -> 110 over 3.5-6.5 / 6.5-10 / 10-25 km, saturation 0.22 -> 0.10), where this engine's far forest
+ * stayed at 37-50 with "No haze" (no fog at all). Fitted on Gun Lake VPT1's recorded capture package (active capture,
+ * bands from its depth: tools/img.ts bands): 6.5-10 / 10-25 km luma 46 / 44 -> 81 / 129, saturation 0.21 / 0.19 -> 0.14 /
+ * 0.12, against the VNS render's 89 / 106 and 0.17 / 0.11 (40 km overshot: 126 / 184). `&viaaerial=` (km; 0 none).
+ */
+export const VIA_AERIAL_KM = Number(new URLSearchParams(location.search).get('viaaerial') ?? 120);
 /** At or over this share the clear sky is drawn as the overcast dome (SkyMesh's cloud never closes completely). */
 const DOME_SHARE = 0.97;
 
@@ -224,7 +233,8 @@ export function createEnvironment(scene: THREE.Scene, heightAt: (x: number, z: n
     airlight.value = Math.max(0.03, (sun.intensity * Math.max(0, lightDir.y) + hemi.intensity) / Math.PI) * (env.look === 'photo' ? 0.55 : 1);
     hazeStart.value = env.look === 'photo' ? 0 : 8000;
     const visibilityKm = env.visibilityKm ?? look.visibilityKm;
-    extinction.value = visibilityKm >= NO_HAZE_KM ? 0 : extinctionPerMeter(visibilityKm); // (PGMaps' "No haze")
+    const weather = visibilityKm >= NO_HAZE_KM ? 0 : extinctionPerMeter(visibilityKm); // (PGMaps' "No haze")
+    extinction.value = env.look === 'photo' || !(VIA_AERIAL_KM > 0) ? weather : Math.max(weather, extinctionPerMeter(VIA_AERIAL_KM));
     skyReport = { cloudCover: +(share ?? skyCloudShare(DEFAULT_COVERAGE)).toFixed(3), visibilityKm, skyCoverage: +cloud.coverage.toFixed(3), skyDensity: +cloud.density.toFixed(3), dome: overcastDome, haze: visibilityKm < NO_HAZE_KM };
     snow.value = env.ground === 'snow' ? 1 : 0;
     // (dusk: the eye adapts, never black; snow on the ground: the camera stops down, or the snow is a white sheet)
