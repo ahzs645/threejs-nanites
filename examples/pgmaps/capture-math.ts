@@ -227,15 +227,32 @@ export function linearDepth(raw: ArrayLike<number>, width: number, height: numbe
  */
 export function classPixels(halfs: ArrayLike<number>, width: number, height: number, depth: ArrayLike<number>, stride = width * 4): Uint8ClampedArray {
   const out = new Uint8ClampedArray(width * height * 4);
+  const byte = halfBytes();
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
       if (!(depth[i] > 0)) continue;
-      const s = y * stride + x * 4;
-      for (let k = 0; k < 3; k++) out[i * 4 + k] = Math.round(halfToFloat(halfs[s + k]) * 255);
-      out[i * 4 + 3] = 255;
+      const s = y * stride + x * 4, o = i * 4;
+      out[o] = byte[halfs[s] & 0xffff];
+      out[o + 1] = byte[halfs[s + 1] & 0xffff];
+      out[o + 2] = byte[halfs[s + 2] & 0xffff];
+      out[o + 3] = 255;
     }
   return out;
+}
+
+/**
+ * Every half float's class byte, `round(value x 255)` stored as a Uint8ClampedArray stores it (negatives and NaN 0,
+ * past 1 255): made once. Worked out per channel, `halfToFloat`'s `2 **` was 0.4-0.6 s of each 2400 x 1200 flat pass
+ * (two or three a frame); the table gives the same bytes.
+ */
+let halfByteTable: Uint8ClampedArray | null = null;
+function halfBytes(): Uint8ClampedArray {
+  if (!halfByteTable) {
+    halfByteTable = new Uint8ClampedArray(65536);
+    for (let h = 0; h < 65536; h++) halfByteTable[h] = Math.round(halfToFloat(h) * 255);
+  }
+  return halfByteTable;
 }
 
 /** Rows of `channels` values a texel copied out of a padded readback (`stride` elements a row). */

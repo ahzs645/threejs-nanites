@@ -341,3 +341,16 @@ test('the class rasters key: the same layers and grids the same key, any changed
   }))))
   assert.ok(moved > 1000)
 })
+
+test('class pixels: every half float gives the byte its value rounds to', () => {
+  // (the table classPixels reads against the arithmetic it replaced, all 65536 halfs: NaN, infinities, negatives, past 1)
+  const halfs = new Uint16Array(65536 * 4), depth = new Float32Array(65536).fill(1)
+  for (let h = 0; h < 65536; h++) halfs[h * 4] = halfs[h * 4 + 1] = halfs[h * 4 + 2] = h
+  const px = classPixels(halfs, 65536, 1, depth)
+  const want = new Uint8ClampedArray(1)
+  for (let h = 0; h < 65536; h++) {
+    want[0] = Math.round(halfToFloat(h) * 255)
+    assert.equal(px[h * 4], want[0], `half ${h}`)
+    assert.equal(px[h * 4 + 2], want[0])
+  }
+})
