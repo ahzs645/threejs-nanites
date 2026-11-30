@@ -60,7 +60,7 @@ function shoreTexture(shapes: Ring[][], cap = 30): { texture: THREE.DataTexture;
 }
 
 /** The water meshes (each at its level, on layer 0), or null when the package has none. */
-export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs): { group: THREE.Group; update: () => void; setLook: (l: WaterLook) => void } | null {
+export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs): { group: THREE.Group; update: () => void; setLook: (l: WaterLook) => void; u: WaterUniforms } | null {
   const bodies = (scene.water ?? []).filter((w) => Array.isArray(w?.rings) && w.rings[0]?.length >= 3);
   if (!bodies.length) return null;
   const normals = rippleNormals();
@@ -82,7 +82,11 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
   group.name = 'water';
   const sunDirection = uniform(o.sunDir.clone()), sunColor = uniform(new THREE.Vector3(o.sunColour.r, o.sunColour.g, o.sunColour.b));
   const deep = new THREE.Color(0x0d2a2a), waterColor = uniform(new THREE.Vector3(deep.r, deep.g, deep.b));
-  const u: WaterUniforms = { slope: uniform(0), via: uniform(1) };
+  const u: WaterUniforms = {
+    slope: uniform(0), via: uniform(1),
+    photoGain: uniform(PHOTO.gain), photoSkyGain: uniform(PHOTO.skyGain), photoOffset: uniform(new THREE.Vector3(...PHOTO.offset)), photoDiffuse: uniform(PHOTO.diffuse),
+    photoScatter: uniform(PHOTO.scatter), photoDistortion: uniform(PHOTO.distortion),
+  };
   const mirrors: Array<{ resolutionScale: number }> = [];
   for (const [level, { shapes, rings }] of byLevel) {
     // (shape x east, y north; turned flat: local +z, the reflector's normal, up)
@@ -99,6 +103,7 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
   }
   return {
     group,
+    u,
     update: () => {
       sunDirection.value.copy(o.sunDir);
       sunColor.value.set(o.sunColour.r, o.sunColour.g, o.sunColour.b);
@@ -111,12 +116,32 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
   };
 }
 
-interface WaterUniforms {
+export interface WaterUniforms {
   /** Cox–Munk's rms slope (0: a mirror). */
   slope: THREE.UniformNode<'float', number>;
   /** 1: the VIA renders' look (slate-darkened mirror, tan shore band); 0: a photo's. */
   via: THREE.UniformNode<'float', number>;
+  /** The photo look's water (PHOTO). */
+  photoGain: THREE.UniformNode<'float', number>;
+  photoSkyGain: THREE.UniformNode<'float', number>;
+  photoOffset: THREE.UniformNode<'vec3', THREE.Vector3>;
+  photoDiffuse: THREE.UniformNode<'float', number>;
+  photoScatter: THREE.UniformNode<'float', number>;
+  photoDistortion: THREE.UniformNode<'float', number>;
 }
+
+/**
+ * The photo look's water, tuned on Captain Island p27 against the 2020 VNS render (the water trial's boxes,
+ * scratchpad water.md: central luma 85.4, RGB [58, 92, 103], row contrast 5.5). From a 4.5 m eye nearly all the water in
+ * frame is at grazing incidence, where the Fresnel reflectance nears 1, so the water was the mirrored sky: x 0.85 it came
+ * out near white (central luma 240). A rippled sea reflects higher, darker sky from its tilted facets, and much of what
+ * reaches the eye is the water's own blue-green. So the mirrored sky (its depth cleared in the mirror) takes `skyGain`,
+ * the mirrored shore `gain` (its image kept, as the renders keep it), `offset` the sea's own light (linear), `diffuse`
+ * and `scatter` the sunlit and the scattered light's weights, `distortion` the far water's ripple distortion (the
+ * water trial's v4 value). The trial's own patch got the mean by scaling the whole reflection to 1.5%, which removed
+ * the island's image. Photo look only: the VIA look's slate mirror is unchanged.
+ */
+export const PHOTO = { gain: 0.85, skyGain: 0.027, offset: [0.014, 0.033, 0.003] as [number, number, number], diffuse: 0.087, scatter: 2.5, distortion: 0.017 };
 
 /**
  * WaterMesh's material (three/addons/objects/WaterMesh.js, MIT), reworked: Fresnel with water's F0 (0.02, IOR 1.333;
@@ -148,32 +173,43 @@ function waterMaterial(normals: THREE.Texture, sunDirection: THREE.UniformNode<'
   const specularLight = sunC.mul(pow(direction, max(float(60), float(2).div(max(u.slope.mul(u.slope), 1e-4))))).mul(u.slope.greaterThan(0).select(float(2), float(0.6)));
   const diffuseLight = sunC.mul(max(dot(sunDirection, surfaceNormal), 0.0)).mul(0.5);
   const distance = length(worldToEye);
-  const distortion = surfaceNormal.xz.mul(float(0.001).add(float(1.0).div(distance))).mul(u.slope.mul(4));
+  // (the photo look's far water keeps some of the ripples' distortion: PHOTO.distortion, as the water trial's v4)
+  const distortion = surfaceNormal.xz.mul(mix(u.photoDistortion, float(0.001), u.via).add(float(1.0).div(distance))).mul(u.slope.mul(4));
   // the shore: metres from the edge (package x east, y north = -world z)
   const suv = vec2(positionWorld.x.sub(shore.west).div(shore.east - shore.west), positionWorld.z.negate().sub(shore.south).div(shore.north - shore.south));
   const toShore = texture(shore.texture, suv).r.mul(30);
   material.colorNode = Fn(() => {
-    const mirror = reflector({ resolutionScale: 0.5 });
+    const mirror = reflector({ resolutionScale: 0.5, depth: true } as never);
     register(mirror.reflector as unknown as { resolutionScale: number });
     mirror.uvNode = mirror.uvNode!.add(distortion);
     adopt(mirror.target);
     // the reflection streaked down the image by the slope (5 taps along its vertical, one way: the other reached past
     // the shoreline into the reflection's empty texels, a white band along the shore), none on a mirror
     const blur = u.slope.mul(BLUR_SIGN * 0.05).div(max(distance.div(400), 1));
-    const tap = (k: number) => {
-      const m = reflector({ reflector: mirror.reflector } as never); // (the same render: three's getDepthNode does this)
-      m.uvNode = mirror.uvNode!.add(vec2(0, blur.mul(k)));
-      return m.rgb;
+    // the photo look's gain on each tap by what it shows: the mirrored sky (its depth cleared) darkened far more than
+    // the mirrored shore (one gain for the 5 taps by the centre's depth left a bright seam along the shore's image)
+    const depth = (mirror as unknown as { getDepthNode: () => THREE.TextureNode }).getDepthNode();
+    const tap = (k: number): { rgb: Vec3; photo: Vec3 } => {
+      const m = k ? reflector({ reflector: mirror.reflector } as never) : mirror; // (the same render: three's getDepthNode does this)
+      const uv = k ? mirror.uvNode!.add(vec2(0, blur.mul(k))) : mirror.uvNode!;
+      if (k) m.uvNode = uv;
+      // (a texel that blends the sky into the shore's edge is bright: by its brightness too, or the edge shone)
+      const sky = (k ? depth.sample(uv) : depth).r.greaterThanEqual(0.99999);
+      const bright = smoothstep(0.8, 2, dot(m.rgb, vec3(0.2126, 0.7152, 0.0722)));
+      return { rgb: m.rgb as unknown as Vec3, photo: m.rgb.mul(sky.select(u.photoSkyGain, mix(u.photoGain, u.photoSkyGain, bright))) as unknown as Vec3 };
     };
-    const reflected = mirror.rgb.mul(0.3).add(tap(1).mul(0.25)).add(tap(2).mul(0.2)).add(tap(3).mul(0.15)).add(tap(4).mul(0.1));
+    const taps = [tap(0), tap(1), tap(2), tap(3), tap(4)], weights = [0.3, 0.25, 0.2, 0.15, 0.1];
+    const sum = (part: 'rgb' | 'photo'): Vec3 => taps.reduce((acc: Vec3 | null, t, i) => (acc ? acc.add(t[part].mul(weights[i])) : t[part].mul(weights[i])), null) as Vec3;
+    const reflected = sum('rgb');
     const theta = max(dot(eyeDirection, surfaceNormal), 0.0);
     const rf0 = float(0.02);
     const reflectance = mul(pow(float(1.0).sub(theta), 5.0), float(1.0).sub(rf0)).add(rf0);
     const scatter = waterC.mul(max(0.0, dot(surfaceNormal, eyeDirection)));
-    const base: Vec3 = diffuseLight.mul(0.3).add(scatter);
+    const base: Vec3 = diffuseLight.mul(mix(u.photoDiffuse, float(0.3), u.via)).add(scatter.mul(mix(u.photoScatter, float(1), u.via)));
     // the VIA renders: the mirror darkened toward slate blue
     const slate = vec3(0.16, 0.2, 0.25);
-    const mirrored = mix(reflected.mul(0.85), mix(reflected.mul(0.78), slate.mul(dot(reflected, vec3(0.3, 0.59, 0.11)).mul(1.4)), 0.3), u.via);
+    const photo = sum('photo').add(u.photoOffset);
+    const mirrored = mix(photo, mix(reflected.mul(0.78), slate.mul(dot(reflected, vec3(0.3, 0.59, 0.11)).mul(1.4)), 0.3), u.via);
     const colour = base.mul(float(1).sub(reflectance)).add(mirrored.add(specularLight).mul(reflectance)).toVar();
     // the shore: darker within a few metres (shallow water over a dark bed), in the VIA look a thin tan band at the edge
     const nearShore = float(1).sub(smoothstep(0, 6, toShore));
