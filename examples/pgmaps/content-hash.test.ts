@@ -105,19 +105,19 @@ test('typed arrays hash by their bytes, wherever they sit in a buffer', () => {
   }
 });
 
-test("a scene's key leaves createdAt out and nothing else", () => {
+test("a scene's key leaves createdAt, the environment (and a tile stream's generation, below) out and nothing else", () => {
   const a = scene();
   const k = sceneKey(a);
   assert.equal(sceneKey({ ...a, createdAt: '2026-11-15T09:27:55.000Z' }), k);
   assert.equal(sceneKey({ ...a, createdAt: undefined }), k);
   assert.notEqual(contentHash({ ...a, createdAt: '2026-11-15T09:27:55.000Z' }), contentHash(a));
-  for (const key of Object.keys(a).filter((key) => key !== 'createdAt')) {
+  for (const key of Object.keys(a).filter((key) => key !== 'createdAt' && key !== 'environment')) {
     const without = { ...a } as Record<string, unknown>;
     delete without[key];
     assert.notEqual(sceneKey(without), k, `without ${key}`);
   }
   assert.notEqual(sceneKey(withLeaf(a, ['terrain', 'heights', 17], 1)), k);
-  assert.notEqual(sceneKey(withLeaf(a, ['environment', 'weather'], 'rain')), k);
+  assert.equal(sceneKey(withLeaf(a, ['environment', 'weather'], 'rain')), k); // (the environment is applied without rebuilding: show())
 });
 
 test('the scene key leaves out the live tile stream\'s generation, not its tile size', () => {
@@ -127,4 +127,5 @@ test('the scene key leaves out the live tile stream\'s generation, not its tile 
   assert.notEqual(sceneKey({ ...base, liveTreeTiles: { generation: 4, size: 500 } }), k);
   assert.notEqual(sceneKey({ ...base, liveTreeTiles: undefined }), k);
   assert.notEqual(sceneKey({ ...base, trees: { count: 1, data: [1, 2, 4] } }), k);
+  assert.equal(sceneKey({ ...base, environment: { utc: '2025-08-15T20:00:00Z', look: 'photo' } }), k); // (applied apart: sameAs)
 });

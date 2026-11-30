@@ -104,14 +104,16 @@ export function contentHash(value: unknown): string {
 }
 
 /**
- * A scene package's key: its content hash with `createdAt` and the live tile stream's `generation` left out (PGMaps
- * stamps each package it writes, and opens a new tile stream, a new generation, each time it posts its live view's
- * package: two packages of one scene differ there and nowhere else). The adapter reads `createdAt` for the reply and,
- * when the environment carries no instant, for the view's year, and takes a kept drawing's new generation itself
- * (pgmaps-scene.ts `again`, `resume`).
+ * A scene package's key: its content hash with `createdAt`, the live tile stream's `generation` and the `environment`
+ * left out. PGMaps stamps each package it writes, opens a new tile stream (a new generation) each time it posts its live
+ * view's package, and writes the environment of the moment into it (a recorded Salisbury run: the live package before
+ * and after a capture differed in those three and nowhere else). The adapter reads `createdAt` for the reply and, when
+ * the environment carries no instant, for the view's year; takes a kept drawing's new generation itself (pgmaps-scene.ts
+ * `again`, `resume`); and applies environments without rebuilding, a drawing kept only when the view's year and look
+ * are the same (`sameAs`).
  */
 export function sceneKey(scene: object): string {
   const tiles = (scene as { liveTreeTiles?: unknown }).liveTreeTiles;
   const stream = tiles && typeof tiles === 'object' ? { ...tiles, generation: undefined } : tiles;
-  return contentHash({ ...scene, createdAt: undefined, ...(tiles !== undefined ? { liveTreeTiles: stream } : {}) });
+  return contentHash({ ...scene, createdAt: undefined, environment: undefined, ...(tiles !== undefined ? { liveTreeTiles: stream } : {}) });
 }
