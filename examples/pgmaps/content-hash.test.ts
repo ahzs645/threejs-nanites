@@ -119,3 +119,12 @@ test("a scene's key leaves createdAt out and nothing else", () => {
   assert.notEqual(sceneKey(withLeaf(a, ['terrain', 'heights', 17], 1)), k);
   assert.notEqual(sceneKey(withLeaf(a, ['environment', 'weather'], 'rain')), k);
 });
+
+test('the scene key leaves out the live tile stream\'s generation, not its tile size', () => {
+  const base = { format: 'pgmaps-forest-scene', version: 1, createdAt: 'a', trees: { count: 1, data: [1, 2, 3] }, liveTreeTiles: { generation: 4, size: 250 } };
+  const k = sceneKey(base);
+  assert.equal(sceneKey({ ...base, createdAt: 'b', liveTreeTiles: { generation: 9, size: 250 } }), k);
+  assert.notEqual(sceneKey({ ...base, liveTreeTiles: { generation: 4, size: 500 } }), k);
+  assert.notEqual(sceneKey({ ...base, liveTreeTiles: undefined }), k);
+  assert.notEqual(sceneKey({ ...base, trees: { count: 1, data: [1, 2, 4] } }), k);
+});

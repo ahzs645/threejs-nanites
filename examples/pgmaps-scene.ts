@@ -154,6 +154,10 @@ type Drawing = {
    * view on the package's eye, the copy's `createdAt` taken, ready said once the next frame is drawn.
    */
   again: (scene: ScenePackage) => Promise<void>;
+  /** Set aside, kept whole (its device, atlases, compiled pipelines) while another package is drawn: no frames, no resizes. */
+  suspend: () => Promise<void>;
+  /** Drawn again after `suspend`, for another copy of its package (as `again`). */
+  resume: (scene: ScenePackage) => Promise<void>;
 };
 type CaptureReplyFrame = {
   width: number; height: number; image: Blob;
@@ -181,6 +185,14 @@ let current: Drawing | null = null;
 let building = false;
 /** The key of the package being built (null: not hashed, `&reuse=0`). */
 let buildingKey: string | null = null;
+/**
+ * The live (tile-streamed) view set aside while a capture's package is drawn: PGMaps posts the capture's own package,
+ * then its live package again after the reply, and that live view was built from nothing after every capture (its
+ * device, shaders, bakes and far forest). Kept whole here and drawn again when its package comes back (its key: the
+ * tile generation is not part of it, content-hash.ts sceneKey). One at a time; `&keeplive=0`: torn down as before.
+ */
+let parked: { drawing: Drawing; key: string } | null = null;
+const KEEP_LIVE = params.get('keeplive') !== '0';
 let queued: ScenePackage | null = null;
 /** The queued package came as its key alone (it is the one drawn now): see `show`. */
 let queuedKeyOnly: string | null = null;
@@ -279,8 +291,23 @@ async function show(scene: ScenePackage, keyOnly: string | null = null): Promise
       shown.ms.reused = 0;
       toParent({ type: 'pgmaps-engine-scene-needed', key: keyOnly });
       return;
-    } else {
+    } else if (parked && key !== null && key === parked.key && parked.drawing.sameAs(scene, latestEnvironment)) {
+      // (the live view set aside for a capture: drawn again; what was drawn meanwhile, the capture's package, goes)
       if (current) await current.teardown();
+      current = parked.drawing;
+      currentKey = parked.key;
+      parked = null;
+      await current.resume(scene);
+      shown.ms.reused = 2;
+      shown.lap('resume');
+      trace('show', 'resumed');
+    } else {
+      if (current && currentKey !== null && currentScene?.liveTreeTiles && KEEP_LIVE) {
+        if (parked) await parked.drawing.teardown();
+        await current.suspend();
+        parked = { drawing: current, key: currentKey };
+        shown.ms.parked = 1;
+      } else if (current) await current.teardown();
       current = null;
       currentKey = null;
       buildingKey = key;
@@ -741,6 +768,15 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   /** The far forest (built with the capture's drapes, below). */
   let farForest: FarForest | null = null;
   let activeTiles = new Map<string, TileInstances>();
+  /** The tile stream this drawing answers (PGMaps opens a new one, a new generation, each time it posts the package). */
+  let generation = scene.liveTreeTiles?.generation;
+  /** A new stream began (`again`, `resume`): the old stream's tiles stay drawn until its first update replaces them. */
+  let staleTiles = false;
+  /** Set aside (`suspend`): another package is drawn on this host's canvas. */
+  let suspended = false;
+  /** The canvas's configuration as this drawing had it, kept while suspended. */
+  let canvasConfig: GPUCanvasConfiguration | null = null;
+  const canvasContext = (): GPUCanvasContext | null => (renderer.domElement as HTMLCanvasElement | OffscreenCanvas).getContext('webgpu') as GPUCanvasContext | null;
   let activeTreeCount = 0;
 
   // ---------------------------------------------------------------- the frame: the demo's targets and passes
@@ -753,7 +789,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const size = new THREE.Vector2();
   let viewWidth = 0, viewHeight = 0;
   const resize = (): void => {
-    if(captureActive)return;
+    if(captureActive||suspended)return;
     const box = host.viewport();
     const view = fitCameraViewport(savedProjection, box.width, box.height);
     if (Math.min(box.pixelRatio, 1.5)*renderOptions.resolutionScale !== renderer.getPixelRatio()) {
@@ -877,7 +913,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     host.status(message);toParent({type:'pgmaps-engine-error',message});
   };
   const frame = (): void => {
-    if(gpuFailed||disposed)return;
+    if(gpuFailed||disposed||suspended)return;
     const now = performance.now();
     controls.update();
     if(!pacing.allow(now,renderOptions.maxFps,renderOptions.maxInFlight))return;
@@ -896,8 +932,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     if (state.frames === 1) {
       built.lap('firstFrame');
       state.buildMs = Math.round(performance.now() - t0);
-      toParent({ type: 'pgmaps-engine-ready', generation: scene.liveTreeTiles?.generation });
-    } else if (readyDue) toParent({ type: 'pgmaps-engine-ready', generation: scene.liveTreeTiles?.generation });
+      toParent({ type: 'pgmaps-engine-ready', generation });
+    } else if (readyDue) toParent({ type: 'pgmaps-engine-ready', generation });
     readyDue = false;
     if (time - lastStats > 0.5 && !reading) {
       lastStats = time;
@@ -1031,8 +1067,9 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     return [name, ids.map((type, index) => ({ type, ratio: binRatio(ratios[index]) }))] as const;
   }));
   const applyTiles = (update: TreeTileUpdate): void => {
-    if (scene.liveTreeTiles?.generation !== update.generation || disposed || captureActive) return;
-    const next = new Map(activeTiles);
+    if (generation !== update.generation || disposed || captureActive || suspended) return;
+    const next = staleTiles ? new Map<string, TileInstances>() : new Map(activeTiles);
+    staleTiles = false;
     for (const key of update.remove) next.delete(key);
     let count = [...next.values()].reduce((n, tile) => n + tile.a.length / 4, 0);
     for (const tile of update.add) {
@@ -1418,10 +1455,36 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     again: async (next) => {
       await capturing;
       createdAt = next.createdAt;
+      if (next.liveTreeTiles?.generation !== generation) (generation = next.liveTreeTiles?.generation), (staleTiles = true);
       setEye(next.camera);
       taa.reset = true;
       state.reused = (typeof state.reused === 'number' ? state.reused : 0) + 1;
       readyDue = true;
+    },
+    suspend: async () => {
+      await capturing;
+      suspended = true;
+      renderer.setAnimationLoop(null);
+      await pacing.drain();
+      await reading?.catch(() => undefined);
+      canvasConfig = canvasContext()?.getConfiguration() ?? null;
+      host.unmount(renderer.domElement);
+    },
+    resume: async (next) => {
+      suspended = false;
+      host.mount(renderer.domElement);
+      // (a worker's one OffscreenCanvas was configured for the drawing in between: this device's configuration back)
+      if (canvasConfig) canvasContext()?.configure(canvasConfig);
+      viewWidth = 0; // (the canvas was sized for the other drawing)
+      resize();
+      host.expose({ pgmaps: state });
+      createdAt = next.createdAt;
+      if (next.liveTreeTiles?.generation !== generation) (generation = next.liveTreeTiles?.generation), (staleTiles = true);
+      setEye(next.camera);
+      taa.reset = true;
+      state.resumed = (typeof state.resumed === 'number' ? state.resumed : 0) + 1;
+      readyDue = true;
+      if (!gpuFailed) renderer.setAnimationLoop(frame);
     },
     teardown: async () => {
       disposed = true;
