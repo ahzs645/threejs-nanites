@@ -117,6 +117,7 @@ import {
   type CaptureFrame, type CaptureLayer, type CaptureRequest, type ClassGrid, type Rgb, type SeenGround,
 } from './pgmaps/capture-math.ts';
 import { host } from './pgmaps/host.ts';
+import { FramesInFlight, StageTimeout, anotherSample, replyDeadline, stageLimit, watchdog, type Stage } from './pgmaps/capture-clock.ts';
 
 declare const __NANITE_VERSION__: string | undefined;
 /** This build's version: the package's and the commit's (vite.config.ts). */
@@ -142,7 +143,8 @@ type Drawing = {
   setEye: (eye: CameraMessage) => void;
   setEnvironment: (env: Environment) => void;
   setRenderOptions: (options: RenderOptions) => void;
-  capture: (request: CaptureRequest) => Promise<CaptureReply>;
+  /** `deadline`: when the caller stops waiting (performance.now(); capture-clock.ts), or null. */
+  capture: (request: CaptureRequest, deadline: number | null) => Promise<CaptureReply>;
   teardown: () => Promise<void>;
   /**
    * Whether building `scene` (a package of this drawing's content: the caller compares the hashes) for `env` now
@@ -381,7 +383,7 @@ addEventListener('message', (event: MessageEvent) => {
     latestCamera = data as CameraMessage;
     if (current && !building) current.setEye(latestCamera);
   } else if (data?.type === 'pgmaps-capture') {
-    void capture(data, true).then(
+    void capture(data, true, arrived).then(
       (reply) => toParent(reply, reply.frames.flatMap((f) => [f.classes.buffer, f.screened.buffer, f.depth.buffer, ...(f.zones ? [f.zones.buffer] : [])])),
       (error: unknown) => toParent({ type: 'pgmaps-engine-capture', id: typeof data.id === 'string' ? data.id : null, error: error instanceof Error ? error.message : String(error) }),
     );
@@ -436,14 +438,19 @@ const progress = {
   },
 };
 /** A capture request, checked, drawn after any capture before it. */
-function capture(data: unknown, source = false): Promise<CaptureReply> {
+function capture(data: unknown, source = false, arrivedAt = performance.now()): Promise<CaptureReply> {
   const run = captures.then(async () => {
     const request = readCaptureRequest(data);
+    const deadline = replyDeadline(arrivedAt, request.timeLeftMs);
     trace('capture', 'request', undefined, { quality: String((request as { quality?: unknown }).quality ?? ''), standStems: Number((request as { final?: { stand?: { count?: number } } }).final?.stand?.count ?? 0) });
     progress.id = source ? request.id : null;
     progress.source = source;
     try {
-      return await (await drawn()).capture(request);
+      return await (await drawn()).capture(request, deadline);
+    } catch (error) {
+      // (which stage a capture gave up in: PGMaps keeps the trace's last lines)
+      if (error instanceof StageTimeout) trace('capture', 'watchdog', error.limitMs, { stage: error.stage });
+      throw error;
     } finally {
       progress.id = null;
       progress.source = false;
@@ -1129,7 +1136,14 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     };
   };
 
-  const settle = (): Promise<unknown> => Promise.race([device.queue.onSubmittedWorkDone(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+  /** The running capture's deadline (capture-clock.ts), and a wait under its stage's watchdog. */
+  let deadline: number | null = null;
+  const watched = <T>(p: Promise<T>, stage: Stage): Promise<T> => {
+    if (stage !== 'frame') trace('capture', `wait ${stage}`);
+    return watchdog(p, stage, stageLimit(stage, performance.now(), deadline));
+  };
+  /** The GPU done with everything submitted (a flat pass's draws), under the frame watchdog. */
+  const settle = (): Promise<unknown> => watched(device.queue.onSubmittedWorkDone(), 'frame');
   const png = (rgba: Uint8ClampedArray<ArrayBuffer>, w: number, h: number): Promise<Blob> => {
     const canvas = new OffscreenCanvas(w, h);
     canvas.getContext('2d')!.putImageData(new ImageData(rgba, w, h), 0, 0);
@@ -1140,10 +1154,10 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const readFlat = async (w: number, h: number) => {
     const halfs = renderer.readRenderTargetPixelsAsync(sceneRT, 0, 0, w, h) as Promise<ArrayLike<number>>;
     const raw = backend.copyTextureToBuffer(sceneRT.depthTexture!, 0, 0, w, h, 0);
-    return { halfs: await halfs, raw: await raw };
+    return { halfs: await watched(halfs, 'read'), raw: await watched(raw, 'read') };
   };
 
-  const captureFrame = async (position: [number, number, number], f: CaptureFrame, zones: boolean, imageFrames = IMAGE_FRAMES, warm = 0) => {
+  const captureFrame = async (position: [number, number, number], f: CaptureFrame, zones: boolean, imageFrames = IMAGE_FRAMES, warm = 0, framesAfter = 0) => {
     const pose = pinholePose(position, f);
     camera.position.set(...pose.position);
     camera.up.set(...pose.up);
@@ -1159,20 +1173,26 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     taa.size = new THREE.Vector2(w, h);
     taa.reset = true;
     const tImage = performance.now();
-    let time = 0;
+    let time = 0, samples = 0, sampledFrom = tImage;
+    // (at most two renders on the GPU, each wait under the frame watchdog: capture-clock.ts)
+    const inFlight = new FramesInFlight((p) => watched(p, 'frame').then(() => progress.step()));
     for (let i = 0; i < warm + imageFrames; i++) {
+      if (i === warm) sampledFrom = performance.now();
       if (i === warm && warm) taa.reset = true; // (the warm-up drew the lists and the HZB; the samples start here)
+      // (the caller's deadline: the samples that fit, the first always)
+      if (i > warm && !anotherSample({ taken: samples, startedAt: sampledFrom, now: performance.now(), deadline, framesAfter })) break;
       time = (performance.now() - t1) / 1000;
       drawScene(time, true);
       rays.render(camera, w, h);
       taa.resolve(camera, still);
-      await settle();
-      progress.step();
+      if (i >= warm) samples++;
+      await inFlight.add(device.queue.onSubmittedWorkDone());
     }
+    await inFlight.drain();
     renderer.setRenderTarget(imageRT);
     output.render();
     renderer.setRenderTarget(null);
-    const image = await renderer.readRenderTargetPixelsAsync(imageRT, 0, 0, w, h);
+    const image = await watched(renderer.readRenderTargetPixelsAsync(imageRT, 0, 0, w, h), 'read');
     const tClass = performance.now();
     /** One flat pass (`draws`: frames drawn, the last read: a second takes occlusion from the first's depth). */
     const pass = async (mode: Parameters<typeof classMode>[0], draws: number) => {
@@ -1198,7 +1218,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     const classes = bare(ground);
     const zonePixels = zoneFlat ? bare(zoneFlat) : undefined;
     const rgba = unpadRows(image, w, h, 4, paddedRow(w, 4, 1), new Uint8ClampedArray(w * h * 4));
-    const blob = await png(rgba, w, h);
+    const blob = await watched(png(rgba, w, h), 'encode');
     const dir = camera.getWorldDirection(new THREE.Vector3());
     const frame: CaptureReplyFrame = {
       width: w, height: h, image: blob, classes, screened, depth, ...(zonePixels ? { zones: zonePixels } : {}),
@@ -1211,7 +1231,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
         near: camera.near, far: camera.far,
       },
     };
-    return { frame, timing: { imageMs: Math.round(tClass - tImage), screenedMs: Math.round(tZone - tClass), bareMs: Math.round(tRead - tZone), readMs: Math.round(performance.now() - tRead) } };
+    return { frame, samples, timing: { imageMs: Math.round(tClass - tImage), screenedMs: Math.round(tZone - tClass), bareMs: Math.round(tRead - tZone), readMs: Math.round(performance.now() - tRead) } };
   };
 
   // ---------------------------------------------------------------- final (quality: 'final', final-stand.ts)
@@ -1280,14 +1300,15 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
 
   /** The capture being drawn (`again` waits for it: it holds the camera). */
   let capturing: Promise<unknown> | null = null;
-  const captureNow = (request: CaptureRequest): Promise<CaptureReply> => {
-    const run = captureOnce(request);
+  const captureNow = (request: CaptureRequest, until: number | null): Promise<CaptureReply> => {
+    const run = captureOnce(request, until);
     const mine = (capturing = run.then(() => undefined, () => undefined).then(() => {
       if (capturing === mine) capturing = null;
     }));
     return run;
   };
-  const captureOnce = async (request: CaptureRequest): Promise<CaptureReply> => {
+  const captureOnce = async (request: CaptureRequest, until: number | null): Promise<CaptureReply> => {
+    deadline = until;
     while (!disposed && !gpuFailed && state.frames < 3) await new Promise((resolve) => setTimeout(resolve, 50)); // (the first frames compile)
     if (disposed) throw new Error('The scene was replaced before the capture.');
     if(gpuFailed)throw new Error(lastError??'The GPU backend failed.');
@@ -1311,7 +1332,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     if (final) {
       cutoffPx = final.canopyCutoffPx;
       if (final.stand) {
-        const fd = await finalStandDrawing(final.stand, [request.position[0], request.position[1]]);
+        const fd = await watched(finalStandDrawing(final.stand, [request.position[0], request.position[1]]), 'finalStand');
         swapStand(fd.nanite);
         farForest?.hide({ eye: [request.position[0], request.position[1]], radius: final.stand.radiusMeters, bearings: final.stand.bearings });
       }
@@ -1338,6 +1359,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     nanite.u.classColour.value.copy(linear(request.classes.vegetation));
     took.lap('stemClasses');
     const frames: CaptureReplyFrame[] = [], timings: CaptureReply['timings'] = [];
+    /** The fewest samples a frame took (the caller's deadline may cut them: capture-clock.ts). */
+    let samplesTaken = Infinity;
     // what the frames' surfaces stand on, sampled every 4th pixel of the class pass's depth
     const seen: SeenGround = { drawn: 0, invented: 0, filled: 0, far: 0, beyondTrees: 0 };
     const [ex, ey] = request.position;
@@ -1348,10 +1371,12 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
       impExact.value = 1; // (every impostor at its own size: none thinned, none dropped)
       impMinPx.value = 0.01;
       if (final) taaU.maxWeight.value = Math.max(1, final.samples - 1); // (a running mean of the samples, the camera held)
-      for (const f of request.frames) {
-        const { frame: drawnFrame, timing } = final
-          ? await captureFrame(request.position, f, !!request.zones, final.samples, FINAL_WARM)
-          : await captureFrame(request.position, f, !!request.zones);
+      for (const [k, f] of request.frames.entries()) {
+        const after = request.frames.length - 1 - k;
+        const { frame: drawnFrame, timing, samples } = final
+          ? await captureFrame(request.position, f, !!request.zones, final.samples, FINAL_WARM, after)
+          : await captureFrame(request.position, f, !!request.zones, IMAGE_FRAMES, 0, after);
+        samplesTaken = Math.min(samplesTaken, samples);
         frames.push(drawnFrame);
         timings.push(timing);
         framePoints(request.position, f, drawnFrame.depth, 4, (x, y) => {
@@ -1383,7 +1408,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
       farForest?.setClasses(null);
       taaU.maxWeight.value = saved.maxWeight;
       if (final) {
-        finalReport = { samples: final.samples, stems: nanite === liveNanite ? liveComponents.naniteTrees.count + components.count : finalDrawing!.stems, canopyCutoffMeters: farForest ? Math.round(farForest.cutoff()) : null, millis: Math.round(performance.now() - tFinal) };
+        finalReport = { samples: Math.min(final.samples, samplesTaken), stems: nanite === liveNanite ? liveComponents.naniteTrees.count + components.count : finalDrawing!.stems, canopyCutoffMeters: farForest ? Math.round(farForest.cutoff()) : null, millis: Math.round(performance.now() - tFinal) };
         swapStand(liveNanite);
         farForest?.hide(null);
         envr.setShadowHalf(null);
@@ -1565,6 +1590,6 @@ host.expose({ pgmapsCaptureUrls: captureUrls });
 if (params.has('scene') || !embedded) loadScene().then(show, fail);
 else {
   host.status('waiting for a scene from the parent page');
-  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1', 'live-tree-tiles-v1'] });
+  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1', 'live-tree-tiles-v1', 'capture-time-left-v1'] });
 }
 

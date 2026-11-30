@@ -35,6 +35,8 @@ export interface CaptureRequest {
   /** `quality: 'final'`: the report's still (final-stand.ts); null: active, as the road view draws. */
   final: FinalOptions | null;
   renderOptions?: RenderOptions;
+  /** How long the caller still waits, ms, as of posting (PGMaps' `capture-time-left-v1`; capture-clock.ts). */
+  timeLeftMs?: number;
 }
 
 /** Frames bigger than this a side are refused (WebGPU's guaranteed texture size). */
@@ -79,6 +81,7 @@ export function readCaptureRequest(data: unknown): CaptureRequest {
     ...(z ? { zones: { terrain: rgbOf(z.terrain, 'zone terrain'), layers: layersOf(z.layers, 'Zone') } } : {}),
     final: readFinalOptions(data),
     ...(data.renderOptions?{renderOptions:readRenderOptions(data.renderOptions)}:{}),
+    ...(finite(data.timeLeftMs) && data.timeLeftMs > 0 ? { timeLeftMs: data.timeLeftMs } : {}),
   };
 }
 
