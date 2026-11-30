@@ -179,6 +179,8 @@ type CaptureReply = {
 /** What is drawn now, the package waiting behind a build, the parent's latest eye (in the latest package's frame) and environment. */
 let current: Drawing | null = null;
 let building = false;
+/** The key of the package being built (null: not hashed, `&reuse=0`). */
+let buildingKey: string | null = null;
 let queued: ScenePackage | null = null;
 /** The queued package came as its key alone (it is the one drawn now): see `show`. */
 let queuedKeyOnly: string | null = null;
@@ -221,6 +223,30 @@ function trace(phase: string, stage: string, ms?: number, detail?: Record<string
 let arrival = { at: 0, unpack: 0, packed: 0 };
 const timing: { show: Record<string, number>; build: Record<string, number>; finalStand: Record<string, number>; capture: Record<string, number> } = { show: {}, build: {}, finalStand: {}, capture: {} };
 
+/** A build given up for a newer package (`superseded`): not an error to report. */
+class Superseded extends Error {}
+const queuedKeys = new WeakMap<ScenePackage, string | null>();
+/**
+ * Whether the build running now is for nothing: a package of other content (another key, or `&reuse=0`) waits behind
+ * it, and the build would be torn down for that one as soon as it was drawn. PGMaps posts its live view's package
+ * again after each capture, and in a batch the next view's package follows within seconds: that one waited for the
+ * whole live build before its own began. The same package posted again (its key) is not a reason: its build is kept.
+ */
+function superseded(): boolean {
+  if (!queued || queuedKeyOnly !== null) return false;
+  if (buildingKey === null || params.get('reuse') === '0') return true;
+  let key = queuedKeys.get(queued);
+  if (key === undefined) {
+    try {
+      key = sceneKey(queued);
+    } catch {
+      key = null;
+    }
+    queuedKeys.set(queued, key);
+  }
+  return key !== buildingKey;
+}
+
 /** Draw `scene`, after tearing down what is drawn. Packages that arrive during a build wait; only the latest is built. */
 async function show(scene: ScenePackage, keyOnly: string | null = null): Promise<void> {
   if (building) {
@@ -257,6 +283,7 @@ async function show(scene: ScenePackage, keyOnly: string | null = null): Promise
       if (current) await current.teardown();
       current = null;
       currentKey = null;
+      buildingKey = key;
       current = await build(scene, latestEnvironment);
       currentKey = key;
       shown.ms.reused = 0;
@@ -268,11 +295,19 @@ async function show(scene: ScenePackage, keyOnly: string | null = null): Promise
     if (latestCamera) current.setEye(latestCamera);
     lastError = null;
   } catch (error) {
-    console.error(error);
-    lastError = error instanceof Error ? error.message : String(error);
-    fail(error);
+    if (error instanceof Superseded) {
+      // (its device destroyed; the newer package is built next, below: no error for PGMaps)
+      timing.show.superseded = 1;
+      trace('build', 'superseded', undefined, { after: error.message });
+      console.info(`pgmaps build superseded after ${error.message}`);
+    } else {
+      console.error(error);
+      lastError = error instanceof Error ? error.message : String(error);
+      fail(error);
+    }
   } finally {
     building = false;
+    buildingKey = null;
     const next = queued, nextKeyOnly = queuedKeyOnly;
     queued = null;
     queuedKeyOnly = null;
@@ -509,6 +544,18 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   host.mount(renderer.domElement);
   built.lap('device');
+  /**
+   * Between the build's long stages: a newer package of other content waits (`superseded`), so this build stops here,
+   * its device and listeners given back, rather than being finished and torn down at once for that one.
+   */
+  const undo: Array<() => void> = [];
+  const checkpoint = async (stage: string): Promise<void> => {
+    if (!superseded()) return;
+    for (const f of undo.reverse()) f();
+    await renderer.dispose();
+    host.unmount(renderer.domElement);
+    throw new Superseded(stage);
+  };
 
   const three = new THREE.Scene();
   const { camera: eye } = scene;
@@ -520,6 +567,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     ? { enabled: false, target, update: () => camera.lookAt(target), dispose: () => {} }
     : new OrbitControls(camera as never, renderer.domElement as HTMLCanvasElement);
   controls.enabled = !params.has('embed') && !host.worker; // (embedded, the parent drives the camera)
+  undo.push(() => controls.dispose());
   let savedProjection = eye.projection;
   let viewingGap: ViewingGap | null = null;
   const gapEye = new THREE.Vector4(), gapWedge = new THREE.Vector4();
@@ -572,6 +620,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
       samples, [...patchRungs, ...liveRungs]),
   ]);
   built.lap('floorAndStand');
+  await checkpoint('floorAndStand');
   terrain.mesh.material = floor;
   terrain.mesh.renderOrder = 1; // (after the trees: what they hide is rejected before the floor's shader)
   three.add(terrain.mesh);
@@ -681,6 +730,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     return { nanite: n, atlas: at };
   };
   const live = await naniteOf(stand, Math.max(9000, (treeReach(eye.position[0], eye.position[1]) ?? 0) + 1500), built);
+  await checkpoint('impostorCoverage');
   const liveNanite = live.nanite, atlas = live.atlas;
   /** The stand drawn now: the live one, or a final capture's while it draws. */
   let nanite: NaniteRenderer = liveNanite;
@@ -721,6 +771,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const setRenderOptions=(options:RenderOptions):void=>{if(captureActive)return;renderOptions={...options};applyCulling();resize();};
   updateViewport = resize;
   const unlistenResize = host.onResize(resize);
+  undo.push(unlistenResize);
   resize();
 
   let sunReport: SunReport | null = null;
@@ -958,6 +1009,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     }
   }
   built.lap('farForest');
+  await checkpoint('farForest');
   const waterClass = new THREE.MeshBasicNodeMaterial({ fog: false, side: THREE.DoubleSide });
   waterClass.colorNode = classWater;
   const waterMeshes = water ? water.group.children.filter((o): o is THREE.Mesh => o instanceof THREE.Mesh) : [];
