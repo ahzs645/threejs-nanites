@@ -39,7 +39,7 @@ test('a plain package is left exactly as it is', () => {
 });
 
 test('the hello advertises additive stand and render option contracts', () => {
-  assert.deepEqual([...ACCEPTS], ['packed-arrays', 'packed-arrays-v2', 'scene-keys', 'stand-components-v1', 'stand-fields-v1', 'render-options-v1']);
+  assert.deepEqual([...ACCEPTS], ['packed-arrays', 'packed-arrays-v2', 'capture-bearings-v1', 'scene-keys', 'stand-components-v1', 'stand-fields-v1', 'render-options-v1']);
 });
 
 test('narrowed arrays (packed-arrays-v2) read back the doubles they stand for, nulls by their null value or NaN', () => {

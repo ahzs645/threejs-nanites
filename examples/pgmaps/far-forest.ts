@@ -189,6 +189,34 @@ export interface PatchOptions {
   /** The share of a place's closure its ground keeps (ground-cover.ts: none on rock and water); null or absent: all. */
   keepAt?: (x: number, y: number) => number | null;
   standAt?: (x:number,y:number)=>import('./stand-palette.ts').StandRecord|null;
+  /** A capture's frames' bearings (captureSpan): no slabs outside them (past CAPTURE_NEAR m from the eye). */
+  bearings?: readonly [number, number] | null;
+}
+
+/** Degrees added each side of a capture's bearings (a slab's width, a turn of rounding), as worldgen's engine. */
+export const CAPTURE_BEARING_MARGIN = 8;
+/** Slabs this near the eye are kept whatever their bearing (a cell subtends more than the margin nearer). */
+export const CAPTURE_NEAR = 500;
+
+/**
+ * The bearings a capture package's frames span (PGMaps' `captureBearings`, `capture-bearings-v1`: degrees clockwise
+ * from north, `to` may pass 360), widened by CAPTURE_BEARING_MARGIN each side; null for none, an invalid one, or one
+ * that leaves nothing out.
+ */
+export function captureSpan(value: unknown): [number, number] | null {
+  if (!Array.isArray(value) || value.length !== 2 || !value.every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
+  const [from, to] = value as [number, number];
+  let width = to - from;
+  if (width < 0) width += 360;
+  if (!(width + 2 * CAPTURE_BEARING_MARGIN < 360)) return null;
+  const start = (((from - CAPTURE_BEARING_MARGIN) % 360) + 360) % 360;
+  return [start, start + width + 2 * CAPTURE_BEARING_MARGIN];
+}
+
+/** Whether a bearing (degrees from north, clockwise) lies within a span from captureSpan. */
+export function inSpan(bearing: number, [from, to]: readonly [number, number]): boolean {
+  const d = (((bearing - from) % 360) + 360) % 360;
+  return d <= to - from + 1e-9;
 }
 
 /**
@@ -210,6 +238,7 @@ export function standPatches(cells: StandCells, heightAt: (x: number, y: number)
       const y = cells.south + (r + 0.5 + (cellRandom(c, r, 2) - 0.5) * 0.4) * cells.cell;
       const d = Math.hypot(x - ex, y - ey);
       if (d > maxReach) continue;
+      if (o.bearings && d > CAPTURE_NEAR && !inSpan((Math.atan2(x - ex, y - ey) * 180) / Math.PI, o.bearings)) continue;
       const beyond = !cells.touched[k] && d > cells.realReach + cells.cell;
       if (!o.fill && !cells.aggregate[k] && !beyond) continue;
       const posted = closureAt(x, y);

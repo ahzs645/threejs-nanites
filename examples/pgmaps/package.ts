@@ -82,6 +82,8 @@ export interface ScenePackage {
   environment?: Environment;
   treeRadiusMeters?: number;
   liveTreeTiles?: { generation: number; size: number };
+  /** A capture's package: the bearings its frames span (`capture-bearings-v1`; far-forest.ts captureSpan). */
+  captureBearings?: [number, number];
 }
 
 export type Ground = 'bare' | 'snow';

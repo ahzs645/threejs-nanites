@@ -7,7 +7,7 @@ import * as THREE from 'three/webgpu';
 import { float, length, select, vec3 } from 'three/tsl';
 import type { Float, ImpostorAtlas, NaniteType, Vec3 } from '../../src/nanite-lib/index.ts';
 import {
-  LOOK_GRADE, REAL_RATIO_MAX, SPECIES_CANOPY, canopyField, closureSampler, cutoffMeters, focalPixels, isAggregate, standCells, standPatches,
+  LOOK_GRADE, REAL_RATIO_MAX, SPECIES_CANOPY, canopyField, closureSampler, cutoffMeters, focalPixels, isAggregate, standCells, standPatches, captureSpan,
   type Look, type Patches, type Rgb, type StandCells, type StemTable,
 } from './far-forest.ts';
 import { bakePatches, buildPatchMesh, farUniforms, type FarUniforms, type LookGrade, type PatchAtlas, type PatchMesh, type PatchSpecies } from './stand-patches.ts';
@@ -127,7 +127,9 @@ export async function buildFarForest(i: FarInputs): Promise<FarForest> {
   const canopyKeep = rasters.length ? coverShareSampler(rasters, CANOPY_KEEP) : undefined;
   const standAt=standSampler([scene.terrain,scene.farTerrain,scene.skylineTerrain]);
   const patches = standPatches(cells, heightAt, closureAt, { eye: scene.liveTreeTiles ? [0, 0] : eye,
-    maxReach: scene.liveTreeTiles ? Infinity : PATCH_REACH, fill: !!scene.liveTreeTiles, keepAt: treeKeep, standAt });
+    maxReach: scene.liveTreeTiles ? Infinity : PATCH_REACH, fill: !!scene.liveTreeTiles, keepAt: treeKeep, standAt,
+    // (a capture's package names its frames' bearings, capture-bearings-v1: the slabs only there)
+    bearings: scene.liveTreeTiles ? null : captureSpan(scene.captureBearings) });
   // (a patch on burnt ground is a snag stand, whatever species its cell's stems led with: past the stems' reach the
   // cells take the commonest live species)
   const snagIndex = scene.trees.species.indexOf(SNAG_SPECIES);

@@ -10,7 +10,7 @@
 // that gives the same double). A capture's package posted 38.6 -> 14.5 MB of arrays (PGMaps' Salisbury VP2).
 
 /** What this engine's hello tells PGMaps it takes beyond the plain protocol. */
-export const ACCEPTS = ['packed-arrays', 'packed-arrays-v2', 'scene-keys', 'stand-components-v1', 'stand-fields-v1', 'render-options-v1'] as const;
+export const ACCEPTS = ['packed-arrays', 'packed-arrays-v2', 'capture-bearings-v1', 'scene-keys', 'stand-components-v1', 'stand-fields-v1', 'render-options-v1'] as const;
 
 /** A narrowed array (`packed-arrays-v2`). */
 export interface NarrowArray { $packed: 'uint8' | 'int16' | 'int32' | 'float32'; data: ArrayLike<number>; nullValue: number; divisor?: number }

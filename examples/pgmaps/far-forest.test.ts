@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   AGGREGATE_RATIO, PATCH_METERS, cutoffMeters, focalPixels, gradeColour, hsvSaturation, isAggregate, standCells, standPatches, stemsPerHectare, toSrgb,
-  SPECIES_CANOPY, canopyField, closureSampler, type Rgb, type StemTable,
+  SPECIES_CANOPY, canopyField, closureSampler, captureSpan, inSpan, CAPTURE_BEARING_MARGIN, CAPTURE_NEAR, type Rgb, type StemTable,
 } from './far-forest.ts'
 
 const fields = ['x', 'y', 'z', 'species', 'height', 'crownWidth', 'tone']
@@ -148,4 +148,27 @@ test('a species flagged never common (a burn\'s snags) is not the stand drawn wh
   const extent = { west: 0, south: 0, east: 60, north: 60 }
   assert.equal(standCells(t, { extent })!.commonSpecies, 1)
   assert.equal(standCells(t, { extent, notCommon: (name) => name === 'spruce' })!.commonSpecies, 0)
+})
+
+test('a capture\'s bearings: slabs only within them (and a margin), the near ones whatever their bearing', () => {
+  assert.deepEqual(captureSpan([350, 50]), [350 - CAPTURE_BEARING_MARGIN, 350 + 60 + CAPTURE_BEARING_MARGIN])
+  assert.deepEqual(captureSpan([10, 20]), [2, 28])
+  assert.equal(captureSpan([0, 350]), null) // (nothing left out)
+  assert.equal(captureSpan(undefined), null)
+  assert.equal(captureSpan([1, Number.NaN]), null)
+  assert.ok(inSpan(5, [342, 418]) && inSpan(345, [342, 418]) && !inSpan(90, [342, 418]))
+  const t = table([[0, 0, 0, 0, 22, 3.8, 0.5]])
+  const cells = standCells(t, { extent: { west: -3000, south: -3000, east: 3000, north: 3000 }, eye: [0, 0] })!
+  const all = standPatches(cells, () => 0, () => 0.6, { eye: [0, 0], maxReach: 3000 })
+  const span = captureSpan([0, 60])!
+  const some = standPatches(cells, () => 0, () => 0.6, { eye: [0, 0], maxReach: 3000, bearings: span })
+  assert.ok(some.count < all.count * 0.4 && some.count > 0, `${some.count} of ${all.count}`)
+  for (let k = 0; k < some.count; k++) {
+    const x = some.a[k * 4], y = some.a[k * 4 + 1]
+    assert.ok(Math.hypot(x, y) <= CAPTURE_NEAR || inSpan((Math.atan2(x, y) * 180) / Math.PI, span))
+  }
+  // (the ones kept are the very slabs the full circle has there)
+  const key = (p: typeof all, k: number) => [0, 1, 2, 3].map((i) => p.a[k * 4 + i]).join()
+  const full = new Set(Array.from({ length: all.count }, (_, k) => key(all, k)))
+  for (let k = 0; k < some.count; k++) assert.ok(full.has(key(some, k)))
 })
