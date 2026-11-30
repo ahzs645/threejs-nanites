@@ -19,6 +19,7 @@
 import * as THREE from 'three/webgpu';
 import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
 import { chunkPatchMesh } from './patch-chunks.ts';
+import { leanBake } from './lean-bake.ts';
 import {
   Fn, If, Discard, attribute, cameraPosition, cameraViewMatrix, cross, float, vec2, vec3, vec4, normalize, positionGeometry, positionWorld,
   select, texture, uniform, uniformArray, varying, clamp, asin, abs, dot, mix, max, min, fract, floor, length, smoothstep, uint, atan, screenCoordinate,
@@ -128,7 +129,9 @@ export async function bakePatches(renderer: THREE.WebGPURenderer, typeAtlas: Imp
   }
   renderer.autoClear = false;
   const scene = new THREE.Scene();
-  species.forEach((sp, si) => {
+  // (in lean-bake.ts's passes: a render a tile and target made the whole atlas's mip chain again, and cleared the
+  // depth in a pass of its own: 2 x 75 tiles for five species, each a chain of ~12 passes over 8064 x 1024 texels)
+  leanBake(renderer, [albedo, normals], () => species.forEach((sp, si) => {
     PATCH_CLOSURES.forEach((closure, di) => {
       // the patch's trees: a jittered grid at the density, each a type of the species, its height, tint and yaw
       const perHa = stemsPerHectare(closure, sp.crownWidth);
@@ -190,7 +193,7 @@ export async function bakePatches(renderer: THREE.WebGPURenderer, typeAtlas: Imp
         g.dispose();
       });
     });
-  });
+  }));
   for (const t of [albedo, normals]) {
     t.scissorTest = false;
     t.viewport.set(0, 0, cols * PW, rows * PH);

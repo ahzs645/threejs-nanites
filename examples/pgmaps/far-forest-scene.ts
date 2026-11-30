@@ -10,7 +10,7 @@ import {
   LOOK_GRADE, REAL_RATIO_MAX, SPECIES_CANOPY, canopyField, closureSampler, cutoffMeters, focalPixels, isAggregate, standCells, standPatches,
   type Look, type Patches, type Rgb, type StandCells, type StemTable,
 } from './far-forest.ts';
-import { bakePatches, buildPatchMesh, farUniforms, type FarUniforms, type LookGrade, type PatchMesh, type PatchSpecies } from './stand-patches.ts';
+import { bakePatches, buildPatchMesh, farUniforms, type FarUniforms, type LookGrade, type PatchAtlas, type PatchMesh, type PatchSpecies } from './stand-patches.ts';
 import { buildCanopySurface, type CanopySurface } from './canopy-surface.ts';
 import { canopyFromGrid } from './ground-look.ts';
 import { CANOPY_KEEP, TREE_KEEP, coverRasters, coverShareSampler } from './ground-cover.ts';
@@ -83,6 +83,8 @@ export interface FarForest {
   /** The cut-off (m) last set. */
   cutoff(): number;
   stats: { patches: number; bakeMs: number };
+  /** The patches' baked atlas (`&atlasdigest` hashes it). */
+  patchAtlas: PatchAtlas;
   dispose(): void;
 }
 
@@ -208,6 +210,7 @@ export async function buildFarForest(i: FarInputs): Promise<FarForest> {
     },
     cutoff: () => cut,
     stats: { patches: patches.count, bakeMs: Math.round(performance.now() - t0) },
+    patchAtlas: atlas,
     dispose() {
       u.detail?.dispose();
       atlas.dispose();

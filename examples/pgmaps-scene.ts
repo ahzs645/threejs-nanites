@@ -10,8 +10,8 @@
 //   &env=<json> or &dateTime=2026-07-15T14:00:00-07:00&ground=snow&weather=overcast: an environment (as the message)
 //   &taa=0, &rays=0: switches; &tau=: the clusters' error in pixels (2)
 //   &reuse=0: the same package posted again is rebuilt (else its drawing is kept); &treecache=1: grown trees kept
-//   across page loads (trees.ts; off otherwise, and what was kept is deleted); &bake=plain: the impostor bake as the library runs it (else leanBake's passes);
-//   &atlasdigest: the baked atlases' hashes on window.pgmaps.atlasDigests. window.pgmaps.timing: each stage's ms.
+//   across page loads (trees.ts; off otherwise, and what was kept is deleted); &bake=plain: the impostor and patch bakes as the library runs them (else lean-bake.ts's passes);
+//   &atlasdigest: the baked atlases' hashes (the stands' impostors and the far forest's patches) on window.pgmaps.atlasDigests. window.pgmaps.timing: each stage's ms.
 //
 // The postMessage bridge (postMessage(data, '*'); a local trial):
 //   out { type: 'pgmaps-engine-hello', engine: 'nanite', accepts }   loaded in a frame with no ?scene: send the
@@ -81,6 +81,7 @@ import * as THREE from 'three/webgpu';
 import { buildComponents, buildTreated, type ComponentDrawing } from './pgmaps/component-mesh.ts';
 import { dissolvePixels, readRenderOptions, renderOptionsFromUrl, type RenderOptions } from './pgmaps/render-options.ts';
 import { AdapterNaniteRenderer } from './pgmaps/adapter-renderer.ts';
+import { leanBake } from './pgmaps/lean-bake.ts';
 import { FramePacing } from './pgmaps/frame-pacing.ts';
 import { attribute, float, vec2, vec3, vec4, mix, hash, clamp, dot, positionWorld, select, texture, uniform, smoothstep, length, cameraPosition } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -624,62 +625,31 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     const of = async (t: THREE.Texture) => [await level(t, 0), await level(t, 1), await level(t, 4), await level(t, 8)];
     return { tiles: at.views, scales: contentHash(at.coverage.scales), albedo: await of(at.texture), normals: await of(at.normals) };
   };
-  /**
-   * The impostor bake in fewer GPU passes, the same texels. The library's bake is a render a tile and target: 432
-   * renders into an 8192 x 3584 half-float atlas (4 samples) for a live stand's 54 types, 496 into an 8192 x 4096
-   * one for a final stand's 62, and the builds waited 1.1-1.2 s and 1.6-1.9 s on the GPU for them (measured on the
-   * Hwy 31 scene; the atlas's readback after them is 0.06-0.13 s, its coverage worker 0.12-0.2 s). Two things each
-   * render did are done once here (0.4 s and 0.6-1 s then; the atlases and their coverage scales the same bytes,
-   * `&atlasdigest`):
-   *   - three.js makes a render target's mipmaps at the end of every render into it (WebGPUBackend.finishRender). The
-   *     atlases' textures are made first (with their mip levels), their `generateMipmaps` is off while the tiles are
-   *     drawn, and one chain is made at the end from the same level 0;
-   *   - the bake clears the depth before each tile with `renderer.clearDepth()`, a render pass of its own. The clear
-   *     is held and done by the tile's own render (its depth attachment's load, the colour kept).
-   * `&bake=plain`: the library's bake as it is.
-   */
-  const leanBake = (at: ImpostorAtlas, bake: () => void): void => {
-    if (params.get('bake') === 'plain') return bake();
-    const targets = [at.renderTarget, at.normalsTarget];
-    const was = { target: renderer.getRenderTarget(), colour: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha() };
-    renderer.setClearColor(0x000000, 0);
-    for (const t of targets) {
-      renderer.setRenderTarget(t);
-      renderer.clear(); // (makes the target's textures; the bake clears them again)
-    }
-    renderer.setRenderTarget(was.target);
-    renderer.setClearColor(was.colour, was.alpha);
-    for (const t of targets) t.texture.generateMipmaps = false;
-    // (the renderer's own methods, put back after: `delete` uncovers the class's)
-    const own = renderer as unknown as { clearDepth?: () => void; render?: (scene: THREE.Object3D, camera: THREE.Camera) => unknown };
-    const render = renderer.render.bind(renderer) as (scene: THREE.Object3D, camera: THREE.Camera) => unknown;
-    let depthDue = false;
-    own.clearDepth = () => {
-      depthDue = true;
+  /** The far forest's patch atlas the same way (RGBA8: four bytes a texel). */
+  const patchDigest = async (p: FarForest['patchAtlas']) => {
+    const backend = renderer.backend as unknown as { device: GPUDevice; get: (t: THREE.Texture) => { texture: GPUTexture } };
+    const level = async (t: THREE.Texture, l: number): Promise<string> => {
+      const w = Math.max(1, p.albedo.width >> l), h = Math.max(1, p.albedo.height >> l), bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+      const buffer = backend.device.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const encoder = backend.device.createCommandEncoder();
+      encoder.copyTextureToBuffer({ texture: backend.get(t).texture, mipLevel: l }, { buffer, bytesPerRow }, { width: w, height: h });
+      backend.device.queue.submit([encoder.finish()]);
+      await buffer.mapAsync(GPUMapMode.READ);
+      const hash = contentHash(new Uint8Array(buffer.getMappedRange()));
+      buffer.unmap();
+      buffer.destroy();
+      return hash;
     };
-    own.render = (scene, camera) => {
-      if (!depthDue) return render(scene, camera);
-      depthDue = false;
-      const auto = [renderer.autoClear, renderer.autoClearColor, renderer.autoClearDepth, renderer.autoClearStencil];
-      (renderer.autoClear = true), (renderer.autoClearColor = false), (renderer.autoClearDepth = true), (renderer.autoClearStencil = false);
-      try {
-        return render(scene, camera);
-      } finally {
-        [renderer.autoClear, renderer.autoClearColor, renderer.autoClearDepth, renderer.autoClearStencil] = auto;
-      }
-    };
-    try {
-      bake();
-    } finally {
-      delete own.clearDepth;
-      delete own.render;
-      const backend = renderer.backend as unknown as { generateMipmaps: (texture: THREE.Texture) => void };
-      for (const t of targets) {
-        t.texture.generateMipmaps = true;
-        backend.generateMipmaps(t.texture);
-      }
-    }
+    const of = async (t: THREE.Texture) => [await level(t, 0), await level(t, 1), await level(t, 4), await level(t, 8)];
+    return { albedo: await of(p.albedo.texture), normals: await of(p.normals.texture), meanAlbedo: contentHash(p.meanAlbedo.map((c) => c ?? [-1, -1, -1])) };
   };
+  /**
+   * The impostor bake in fewer GPU passes, the same texels (lean-bake.ts). The library's bake is a render a tile and
+   * target: 432 renders into an 8192 x 3584 half-float atlas (4 samples) for a live stand's 54 types, 496 into an
+   * 8192 x 4096 one for a final stand's 62, and the builds waited 1.1-1.2 s and 1.6-1.9 s on the GPU for them
+   * (measured on the Hwy 31 scene; the atlas's readback after them is 0.06-0.13 s, its coverage worker 0.12-0.2 s).
+   */
+  const bakeLean = (at: ImpostorAtlas, bake: () => void): void => leanBake(renderer, [at.renderTarget, at.normalsTarget], bake);
   /** A stand as a Nanite renderer with its impostors baked: the live one, or a final capture's (real density). */
   const naniteOf = async (st: Stand, maxDist: number, { lap, ms }: ReturnType<typeof stages>) => {
     const instances = st === stand && scene.liveTreeTiles ? { ...st.instances, capacity: LIVE_TREE_CAPACITY } : st.instances;
@@ -696,7 +666,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     (imp.material as THREE.NodeMaterial).receivedShadowNode = asReceivedShadow(envr.fadeShadow(treeShade));
     n.group.add(imp, n.splats.build(at, { fadeShadow: (pos: Vec3) => envr.fadeShadow(treeShade, pos), shadow: (pos: Vec3) => envr.fadeShadow(treeShade, pos), fog }), n.buildImpostorShadowMesh(at));
     lap('naniteRenderer', { types: st.types.length, atlasW: at.renderTarget.width, atlasH: at.renderTarget.height, samples: at.renderTarget.samples ?? 0 });
-    leanBake(at, () => bakeImpostors(renderer, at, st.types, { bark: st.textures.bark, leaf: st.textures.leaf, barkLayers: st.barkLayers, leafLayers: st.leafLayers, leafAlpha: makeLeafAlpha(st.textures.leaf, attribute('uv', 'vec2')) }, look, n.u.impostorPx.value));
+    bakeLean(at, () => bakeImpostors(renderer, at, st.types, { bark: st.textures.bark, leaf: st.textures.leaf, barkLayers: st.barkLayers, leafLayers: st.leafLayers, leafAlpha: makeLeafAlpha(st.textures.leaf, attribute('uv', 'vec2')) }, look, n.u.impostorPx.value));
     lap('impostorBake');
     // (the bake's renders done on the GPU before the readback is timed: the readback waits for them anyway)
     await (renderer.backend as unknown as { device: GPUDevice }).device.queue.onSubmittedWorkDone();
@@ -981,6 +951,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
       farForest.setLook(drawnEnvironment.look ?? 'via');
       applyCulling();
       state.farForest = farForest.stats;
+      if (params.has('atlasdigest')) atlasDigests.patches = await patchDigest(farForest.patchAtlas);
     } catch (error) {
       console.error('far forest', error);
       state.farForestError = error instanceof Error ? error.message : String(error);
