@@ -672,7 +672,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   if(treated)three.add(treated);
   built.lap('debris');
   const water = buildWater(scene, terrain.waterLevels, { sunDir: envr.lightDir, sunColour: envr.sun.color });
-  built.lap('water');
+  built.lap('water', { bodies: scene.water?.length ?? 0, levels: water?.levels ?? 0 });
   if (water) three.add(water.group);
   const particles = createParticles();
   three.add(particles.mesh);

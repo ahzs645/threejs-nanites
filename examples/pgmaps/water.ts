@@ -2,7 +2,11 @@
 // outer ring; terrain.ts works the levels out and lowers the ground under them), drawn as three's WebGPU WaterMesh draws water (three/addons/objects/WaterMesh.js: a planar reflection
 // through TSL's reflector(), rippled by a normal map, with Fresnel), its normal map made here (no image file). One
 // reflector per distinct level: its render is the scene again from below the surface (sky, ground, debris and the
-// stand's phase-1 clusters: what the eye saw last frame, which is what a lake mirrors).
+// stand's phase-1 clusters: what the eye saw last frame, which is what a lake mirrors). A reflector's render never
+// renders the other levels' reflections (`bounces` off, below): with three's default every reflector re-rendered every
+// other one inside its own render, up to n! scene renders a frame for n levels: PGMaps' Tabor sample sends 184-241 levels
+// a view, the first frame never finished, and the worker's heap (a camera clone a render) filled the tab's shared V8
+// cage until the tab crashed (2 Dec 2026). Now each render draws each level's reflection once.
 import * as THREE from 'three/webgpu';
 import {
   Fn, add, cameraPosition, div, normalize, positionWorld, sub, time, texture, vec2, max, dot, reflect, pow, length, float,
@@ -60,7 +64,7 @@ function shoreTexture(shapes: Ring[][], cap = 30): { texture: THREE.DataTexture;
 }
 
 /** The water meshes (each at its level, on layer 0), or null when the package has none. */
-export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs): { group: THREE.Group; update: () => void; setLook: (l: WaterLook) => void; u: WaterUniforms } | null {
+export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs): { group: THREE.Group; levels: number; update: () => void; setLook: (l: WaterLook) => void; u: WaterUniforms } | null {
   const bodies = (scene.water ?? []).filter((w) => Array.isArray(w?.rings) && w.rings[0]?.length >= 3);
   if (!bodies.length) return null;
   const normals = rippleNormals();
@@ -104,6 +108,7 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
   return {
     group,
     u,
+    levels: byLevel.size,
     update: () => {
       sunDirection.value.copy(o.sunDir);
       sunColor.value.set(o.sunColour.r, o.sunColour.g, o.sunColour.b);
@@ -180,6 +185,10 @@ function waterMaterial(normals: THREE.Texture, sunDirection: THREE.UniformNode<'
   const toShore = texture(shore.texture, suv).r.mul(30);
   material.colorNode = Fn(() => {
     const mirror = reflector({ resolutionScale: 0.5, depth: true } as never);
+    // No reflections inside a reflection: inside another level's render this one keeps its last texture. Set on the
+    // node rather than passed as `bounces: false`, which would also update it once a frame rather than once a render,
+    // and a capture's frames, its class pass and the live view render from different cameras in one frame.
+    (mirror.reflector as unknown as { bounces: boolean }).bounces = false;
     register(mirror.reflector as unknown as { resolutionScale: number });
     mirror.uvNode = mirror.uvNode!.add(distortion);
     adopt(mirror.target);
