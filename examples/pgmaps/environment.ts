@@ -268,5 +268,5 @@ export function createEnvironment(scene: THREE.Scene, heightAt: (x: number, z: n
     shadowHalf = h ?? SHADOW_HALF;
   };
 
-  return { setShadowHalf, skyScale, sky, sun, hemi, sunDir, lightDir, extinction, fogColour, fogFactor, fadeShadow, snow, wet, apply, frame, raysOn, skyReport: (): SkyReport => skyReport };
+  return { skyCube: cube.texture, setShadowHalf, skyScale, sky, sun, hemi, sunDir, lightDir, extinction, fogColour, fogFactor, fadeShadow, snow, wet, apply, frame, raysOn, skyReport: (): SkyReport => skyReport };
 }

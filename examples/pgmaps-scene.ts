@@ -104,7 +104,9 @@ import { floorMaterial } from './pgmaps/floor.ts';
 import { TREE_KEEP, coverCounts, coverShareSampler, skylineSea, syntheticCover, thinSceneByCover, thinStems } from './pgmaps/ground-cover.ts';
 import { coverGrade, setCoverGrade } from './pgmaps/cover-shading.ts';
 import { buildDebris } from './pgmaps/debris.ts';
-import { buildWater } from './pgmaps/water.ts';
+import { buildWater, type MirrorReport } from './pgmaps/water.ts';
+import { groundHides } from './pgmaps/water-budget.ts';
+import { createHorizonProbe } from './pgmaps/water-probe.ts';
 import { createEnvironment, type SunReport } from './pgmaps/environment.ts';
 import { createParticles } from './pgmaps/particles.ts';
 import { DEFAULT_ENVIRONMENT, environmentFromUrl, instantOf, parseEnvironment, type Environment, type ScenePackage } from './pgmaps/package.ts';
@@ -671,7 +673,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   const treated=buildTreated(scene.treated);
   if(treated)three.add(treated);
   built.lap('debris');
-  const water = buildWater(scene, terrain.waterLevels, { sunDir: envr.lightDir, sunColour: envr.sun.color });
+  const horizonProbe = createHorizonProbe();
+  const water = buildWater(scene, terrain.waterLevels, { sunDir: envr.lightDir, sunColour: envr.sun.color, skyCube: envr.skyCube, horizon: horizonProbe.texture });
   built.lap('water', { bodies: scene.water?.length ?? 0, levels: water?.levels ?? 0 });
   if (water) three.add(water.group);
   const particles = createParticles();
@@ -838,6 +841,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     setCoverGrade(groundGrade, env.look ?? 'via', yearOf(env));
     particles.set(env.weather === 'rain' || env.weather === 'snow' ? env.weather : null);
     water?.update();
+    horizonProbe.invalidate();
     water?.setLook({ windMs: env.windMs ?? 0, look: env.look ?? 'via', full: finalWater });
     const sky = envr.skyReport();
     state.environment = { ...env, ...sky, sunElevation: +sun.elevation.toFixed(2), sunAzimuth: +sun.azimuth.toFixed(2) };
@@ -865,8 +869,31 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
    */
   /** The canopy surface's cut-off (pixels of a tree's height): the final request's while it draws. */
   let cutoffPx: number | undefined;
+  /** The water's mirrors (water.ts `choose`): the live view's chosen again when the camera has moved or every 0.5 s, a capture's every frame. */
+  const mirrorPose = { at: -Infinity, position: new THREE.Vector3(Infinity, 0, 0), quaternion: new THREE.Quaternion(), fov: 0, height: 0 };
+  const waterHidden = (x: number, y: number, z: number): boolean => groundHides(terrain.heightAt, camera.position, x, y, z);
+  const chooseMirrors = (): void => {
+    if (!water) return;
+    const now = performance.now(), p = mirrorPose;
+    const moved = camera.position.distanceTo(p.position) > 1 || camera.quaternion.angleTo(p.quaternion) > 0.02 || camera.fov !== p.fov || size.y !== p.height;
+    if (!captureActive && !moved && now - p.at < 500) return;
+    p.at = now; p.position.copy(camera.position); p.quaternion.copy(camera.quaternion); p.fov = camera.fov; p.height = size.y;
+    const report: MirrorReport = water.choose(camera, size.y, size.x, !captureActive, waterHidden);
+    state.water = { levels: report.levels, mirrored: report.mirrored, inView: report.inView, largest: [...report.pixels].sort((x, y) => y - x).slice(0, 16) };
+  };
+  /** The horizon probe drawn without the stand and the water (water-probe.ts). */
+  const withoutStand = (draw: () => void): void => {
+    const hidden = ([nanite.group, components.group, treated, debris, particles.mesh, water?.group] as Array<THREE.Object3D | null | undefined>)
+      .filter((g): g is THREE.Object3D => !!g && g.visible);
+    for (const g of hidden) g.visible = false;
+    try { draw(); } finally { for (const g of hidden) g.visible = true; }
+  };
   const drawScene = (time: number, live: boolean): void => {
     camera.updateMatrixWorld();
+    if (live && water) { // (the flat passes draw the water flat: no mirror)
+      chooseMirrors();
+      horizonProbe.update(renderer, three, camera.position, captureActive, withoutStand);
+    }
     look.viewer.copy(camera.position);
     const gap = captureActive ? null : viewingGap;
     gapEye.set(camera.position.x, camera.position.z, 0, 0);

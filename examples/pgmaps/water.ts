@@ -6,15 +6,23 @@
 // renders the other levels' reflections (`bounces` off, below): with three's default every reflector re-rendered every
 // other one inside its own render, up to n! scene renders a frame for n levels: PGMaps' Tabor sample sends 184-241 levels
 // a view, the first frame never finished, and the worker's heap (a camera clone a render) filled the tab's shared V8
-// cage until the tab crashed (2 Dec 2026). Now each render draws each level's reflection once.
+// cage until the tab crashed (2 Dec 2026). Now each render draws each level's reflection once, and only the levels a
+// budget picks (water-budget.ts: those covering most of the picture, a few) reflect the scene: each costs the whole
+// scene again (on a synthetic view over 202 ponds, 9M triangles a level, nearly all ground and far forest). The rest
+// reflect the horizon probe (water-probe.ts: the scene from the eye without the stand or the water, a cube): the far
+// hills and the sky. Reflecting the sky alone, far ponds came out pale where they mirror a dark forested ridge.
 import * as THREE from 'three/webgpu';
 import {
   Fn, add, cameraPosition, div, normalize, positionWorld, sub, time, texture, vec2, max, dot, reflect, pow, length, float,
-  uniform, reflector, mul, mix, vec3, smoothstep,
+  uniform, reflector, mul, mix, vec3, smoothstep, cubeTexture,
 } from 'three/tsl';
+
+/** What water.ts uses of three's ReflectorBaseNode (its typings lag the runtime). */
+interface MirrorBase { resolutionScale: number; bounces: boolean; renderTargets: Map<unknown, THREE.RenderTarget>; updateBefore: (frame: unknown) => unknown }
 import { makeFbm } from '../../src/ground/floor-maps.ts';
 import type { ScenePackage, Ring } from './package.ts';
 import { shoreDistances } from './shore-distance.ts';
+import { chooseMirrors, levelPixels, pondExtent, type PondExtent } from './water-budget.ts';
 import type { Vec2, Vec3 } from '../../src/nanite-lib/index.ts';
 
 /** A tileable normal map from fractal noise (as the water's ripples): 256 texels, RepeatWrapping. */
@@ -40,7 +48,32 @@ function rippleNormals(): THREE.DataTexture {
 export interface WaterInputs {
   sunDir: THREE.Vector3;
   sunColour: THREE.Color;
+  /** The sky's capture (environment.ts, the fog's cube): which of the horizon probe's texels are sky (the photo look's gains). */
+  skyCube: THREE.CubeTexture;
+  /** The horizon probe (water-probe.ts): what a level out of the budget reflects. */
+  horizon: THREE.CubeTexture;
 }
+
+/**
+ * How many levels reflect the scene: the live view's and a final capture's (`?watermirrors=` both, `all` every level, as
+ * before). On 202 levels in view (1600x900): 4 live ~31 fps; a capture at 24 differs from every level reflecting by
+ * frame-to-frame noise (48 no closer) at ~0.3 s a frame, every level ~2 s.
+ */
+const MIRRORS_PARAM = new URLSearchParams(location.search).get('watermirrors');
+export const MIRRORS = {
+  live: MIRRORS_PARAM === 'all' ? Infinity : Number(MIRRORS_PARAM ?? 4),
+  final: MIRRORS_PARAM === 'all' ? Infinity : Number(MIRRORS_PARAM ?? 24),
+};
+/**
+ * A level covering fewer pixels than this reflects the horizon probe whatever the count: the live view's (8 x 8 px), a
+ * final capture's (16 x 16: a pond that small shows its shore's reflection as a few pixels).
+ */
+export const MIRROR_MIN_PX = { live: 64, final: 256 };
+/** The live view's hold on a level reflecting now (water-budget.ts `hold`), and how long out before its render targets are let go (ms). */
+const MIRROR_HOLD = 1.3, MIRROR_RELEASE_MS = 3000;
+
+/** What the budget did last: shown in the engine's state and trace. */
+export interface MirrorReport { levels: number; mirrored: number; inView: number; pixels: number[] }
 
 /**
  * Cox–Munk's mean-square slope for a wind (m/s): σ² = 0.003 + 0.00512 U (Cox & Munk 1954; an open-ocean fit, a lake's
@@ -64,11 +97,25 @@ function shoreTexture(shapes: Ring[][], cap = 30): { texture: THREE.DataTexture;
 }
 
 /** The water meshes (each at its level, on layer 0), or null when the package has none. */
-export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs): { group: THREE.Group; levels: number; update: () => void; setLook: (l: WaterLook) => void; u: WaterUniforms } | null {
+export interface BuiltWater {
+  group: THREE.Group;
+  levels: number;
+  update: () => void;
+  setLook: (l: WaterLook) => void;
+  /**
+   * Chooses the levels that reflect the scene for this camera (before it renders): `live`, the live view's (the levels
+   * reflecting now held, out-of-budget render targets let go after a while), else a capture's (from this camera alone,
+   * so the same request draws the same picture). `hidden` says whether the ground hides a point from the eye.
+   */
+  choose: (camera: THREE.PerspectiveCamera, heightPx: number, widthPx: number, live: boolean, hidden: ((x: number, y: number, z: number) => boolean) | null) => MirrorReport;
+  u: WaterUniforms;
+}
+
+export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs): BuiltWater | null {
   const bodies = (scene.water ?? []).filter((w) => Array.isArray(w?.rings) && w.rings[0]?.length >= 3);
   if (!bodies.length) return null;
   const normals = rippleNormals();
-  const byLevel = new Map<number, { shapes: THREE.Shape[]; rings: Ring[][] }>();
+  const byLevel = new Map<number, { shapes: THREE.Shape[]; rings: Ring[][]; ponds: PondExtent[] }>();
   for (const [k, w] of bodies.entries()) {
     const outer = w.rings[0];
     const key = Math.round(levels[k] * 10) / 10; // (terrain.ts: the given level, or the lowest ground on the ring)
@@ -78,9 +125,11 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
     };
     const shape = toPath(outer, new THREE.Shape());
     for (const hole of w.rings.slice(1)) if (hole.length >= 3) shape.holes.push(toPath(hole, new THREE.Path()));
-    if (!byLevel.has(key)) byLevel.set(key, { shapes: [], rings: [] });
-    byLevel.get(key)!.shapes.push(shape);
-    byLevel.get(key)!.rings.push(w.rings.filter((r) => r.length >= 3));
+    if (!byLevel.has(key)) byLevel.set(key, { shapes: [], rings: [], ponds: [] });
+    const at = byLevel.get(key)!;
+    at.shapes.push(shape);
+    at.rings.push(w.rings.filter((r) => r.length >= 3));
+    at.ponds.push(pondExtent(at.rings[at.rings.length - 1].map((r) => r.map(([x, y]) => [x, y] as [number, number]))));
   }
   const group = new THREE.Group();
   group.name = 'water';
@@ -92,11 +141,22 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
     photoScatter: uniform(PHOTO.scatter), photoDistortion: uniform(PHOTO.distortion),
   };
   const mirrors: Array<{ resolutionScale: number }> = [];
-  for (const [level, { shapes, rings }] of byLevel) {
+  /** Per level: its ponds, whether it reflects the scene (`on`, read by its material), its reflectors and when it went out. */
+  const budgeted: Array<{ level: number; ponds: PondExtent[]; on: THREE.UniformNode<'float', number>; reflectors: MirrorBase[]; outSince: number; released: boolean }> = [];
+  const skyCube = o.skyCube;
+  for (const [level, { shapes, rings, ponds }] of byLevel) {
+    const entry = { level, ponds, on: uniform(1), reflectors: [] as MirrorBase[], outSince: 0, released: false };
+    budgeted.push(entry);
     // (shape x east, y north; turned flat: local +z, the reflector's normal, up)
     const geometry = new THREE.ShapeGeometry(shapes, 4);
     const shore = shoreTexture(rings);
-    const mesh = new THREE.Mesh(geometry, waterMaterial(normals, sunDirection, sunColor, waterColor, u, shore, (m) => mesh.add(m), (r) => mirrors.push(r)));
+    const mesh = new THREE.Mesh(geometry, waterMaterial(normals, sunDirection, sunColor, waterColor, u, shore, (m) => mesh.add(m), (r) => {
+      mirrors.push(r);
+      entry.reflectors.push(r); // (one a build of the material: a node builder per render context runs the colour's Fn)
+      // (out of the budget: no render of its own; the material reads the horizon probe instead, `on`)
+      const render = r.updateBefore.bind(r);
+      r.updateBefore = (frame: unknown) => (entry.on.value > 0 ? render(frame) : false);
+    }, skyCube, o.horizon, entry.on));
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.y = level;
     mesh.receiveShadow = true;
@@ -105,9 +165,41 @@ export function buildWater(scene: ScenePackage, levels: number[], o: WaterInputs
     // last frame included. A reflector drawn in the second phase rendered black: none of the scene but a few leaves)
     group.add(mesh);
   }
+  const frustum = new THREE.Frustum(), projScreen = new THREE.Matrix4(), sphere = new THREE.Sphere();
+  const held = new Set<number>();
+  const choose: BuiltWater['choose'] = (camera, heightPx, widthPx, live, hidden) => {
+    camera.updateMatrixWorld();
+    projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(projScreen);
+    const focalPx = heightPx / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    const inView = (x: number, y: number, z: number, radius: number) => frustum.intersectsSphere(sphere.set(sphere.center.set(x, y, z), radius));
+    const pixels = levelPixels(budgeted, { eye: camera.position, focalPx, pixels: heightPx * widthPx, inView, hidden });
+    const count = live ? MIRRORS.live : MIRRORS.final;
+    // (`?watermirrors=all`: every level reflects the scene, as before the budget)
+    const chosen = count === Infinity ? new Set(budgeted.map((_, i) => i))
+      : chooseMirrors(pixels, { count, minPx: live ? MIRROR_MIN_PX.live : MIRROR_MIN_PX.final, held: live ? held : undefined, hold: MIRROR_HOLD });
+    const now = performance.now();
+    held.clear();
+    budgeted.forEach((b, i) => {
+      const on = chosen.has(i);
+      if (on) {
+        held.add(i);
+        b.released = false;
+      } else if (b.on.value > 0) b.outSince = now;
+      b.on.value = on ? 1 : 0;
+      // (let a level's render targets go once it has been out a while: half-float colour and depth at the picture's
+      // size, each; back in, its next render makes them again)
+      if (!on && live && !b.released && now - b.outSince > MIRROR_RELEASE_MS) {
+        for (const r of b.reflectors) for (const target of r.renderTargets.values()) target.setSize(1, 1);
+        b.released = true;
+      }
+    });
+    return { levels: budgeted.length, mirrored: chosen.size, inView: pixels.filter((p) => p > 0).length, pixels: pixels.map((p) => Math.round(p)) };
+  };
   return {
     group,
     u,
+    choose,
     levels: byLevel.size,
     update: () => {
       sunDirection.value.copy(o.sunDir);
@@ -155,7 +247,7 @@ export const PHOTO = { gain: 0.85, skyGain: 0.027, offset: [0.014, 0.033, 0.003]
  */
 function waterMaterial(normals: THREE.Texture, sunDirection: THREE.UniformNode<'vec3', THREE.Vector3>, sunColor: THREE.UniformNode<'vec3', THREE.Vector3>,
   waterColor: THREE.UniformNode<'vec3', THREE.Vector3>, u: WaterUniforms, shore: ReturnType<typeof shoreTexture>, adopt: (o: THREE.Object3D) => void,
-  register: (r: { resolutionScale: number }) => void): THREE.NodeMaterial {
+  register: (r: MirrorBase) => void, skyCube: THREE.CubeTexture, horizon: THREE.CubeTexture, on: THREE.UniformNode<'float', number>): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial(); // (unlit, as WaterMesh's: the light is in its colour)
   const size = 1.4;
   const waterNormals = texture(normals);
@@ -189,7 +281,7 @@ function waterMaterial(normals: THREE.Texture, sunDirection: THREE.UniformNode<'
     // node rather than passed as `bounces: false`, which would also update it once a frame rather than once a render,
     // and a capture's frames, its class pass and the live view render from different cameras in one frame.
     (mirror.reflector as unknown as { bounces: boolean }).bounces = false;
-    register(mirror.reflector as unknown as { resolutionScale: number });
+    register(mirror.reflector as unknown as MirrorBase);
     mirror.uvNode = mirror.uvNode!.add(distortion);
     adopt(mirror.target);
     // the reflection streaked down the image by the slope (5 taps along its vertical, one way: the other reached past
@@ -209,7 +301,16 @@ function waterMaterial(normals: THREE.Texture, sunDirection: THREE.UniformNode<'
     };
     const taps = [tap(0), tap(1), tap(2), tap(3), tap(4)], weights = [0.3, 0.25, 0.2, 0.15, 0.1];
     const sum = (part: 'rgb' | 'photo'): Vec3 => taps.reduce((acc: Vec3 | null, t, i) => (acc ? acc.add(t[part].mul(weights[i])) : t[part].mul(weights[i])), null) as Vec3;
-    const reflected = sum('rgb');
+    // out of the budget (`on` 0): the horizon probe in the mirrored direction (the mirror's taps still sampled, their
+    // texture left as it was, and not used); for the photo look's gains its texels as bright as the sky's capture
+    // there are sky, the darker ones the far shore (as the mirror's depth tells them apart)
+    const skyward = reflect(eyeDirection.negate(), surfaceNormal).toVar();
+    const awayDir = vec3(skyward.x, max(skyward.y, 0.002), skyward.z).normalize();
+    const farRgb = cubeTexture(horizon, awayDir).rgb;
+    const luma = (c: Vec3) => dot(c, vec3(0.2126, 0.7152, 0.0722));
+    const skyness = smoothstep(0.45, 0.8, luma(farRgb as unknown as Vec3).div(max(luma(cubeTexture(skyCube, awayDir).level(float(1)).rgb as unknown as Vec3), 1e-4)));
+    const farPhoto = farRgb.mul(mix(u.photoGain, u.photoSkyGain, skyness));
+    const reflected = mix(farRgb as unknown as Vec3, sum('rgb'), on);
     const theta = max(dot(eyeDirection, surfaceNormal), 0.0);
     const rf0 = float(0.02);
     const reflectance = mul(pow(float(1.0).sub(theta), 5.0), float(1.0).sub(rf0)).add(rf0);
@@ -217,7 +318,7 @@ function waterMaterial(normals: THREE.Texture, sunDirection: THREE.UniformNode<'
     const base: Vec3 = diffuseLight.mul(mix(u.photoDiffuse, float(0.3), u.via)).add(scatter.mul(mix(u.photoScatter, float(1), u.via)));
     // the VIA renders: the mirror darkened toward slate blue
     const slate = vec3(0.16, 0.2, 0.25);
-    const photo = sum('photo').add(u.photoOffset);
+    const photo = mix(farPhoto as unknown as Vec3, sum('photo'), on).add(u.photoOffset);
     const mirrored = mix(photo, mix(reflected.mul(0.78), slate.mul(dot(reflected, vec3(0.3, 0.59, 0.11)).mul(1.4)), 0.3), u.via);
     const colour = base.mul(float(1).sub(reflectance)).add(mirrored.add(specularLight).mul(reflectance)).toVar();
     // the shore: darker within a few metres (shallow water over a dark bed), in the VIA look a thin tan band at the edge
