@@ -78,6 +78,7 @@
 //
 // The package is local metres: x east, y north, z up (heights absolute). Here y is up and north is -z.
 import * as THREE from 'three/webgpu';
+import { applyForestLight, canopyGain, readForestLight } from './pgmaps/forest-light.ts';
 import { buildComponents, buildTreated, type ComponentDrawing } from './pgmaps/component-mesh.ts';
 import { dissolvePixels, readRenderOptions, renderOptionsFromUrl, type RenderOptions } from './pgmaps/render-options.ts';
 import { AdapterNaniteRenderer } from './pgmaps/adapter-renderer.ts';
@@ -499,7 +500,7 @@ function standLook(snow: THREE.UniformNode<'float', number>, grade: LookGrade, s
   const far = (c: Vec3): Vec3 => {
     const y = dot(c, vec3(0.2126, 0.7152, 0.0722));
     const k = smoothstep(span.from, span.to, length(positionWorld.sub(cameraPosition)));
-    return mix(c, mix(vec3(y, y, y), c, grade.chroma).mul(grade.tint), k);
+    return mix(c, mix(vec3(y, y, y), c, grade.chroma).mul(grade.tint), k).mul(canopyGain);
   };
   const dusted = (c: Vec3): Vec3 => far(mix(c, vec3(0.78, 0.81, 0.86).mul(dot(c, vec3(0.3, 0.59, 0.11)).mul(2).add(0.55)), snow.mul(0.2)));
   const toneOf = (tone: Float): Float => clamp(tone, 0, 1).mul(0.3).add(0.85);
@@ -508,7 +509,7 @@ function standLook(snow: THREE.UniformNode<'float', number>, grade: LookGrade, s
     tint: (inst) => hash(inst).mul(0.24).add(0.88),
     cardValue: (_inst, b) => b.w,
     impostorValue: (_inst, b) => b.w,
-    solidColour: (rgb) => rgb.mul(vec3(0.9, 0.86, 0.8)),
+    solidColour: (rgb) => rgb.mul(vec3(0.9, 0.86, 0.8)).mul(canopyGain),
     cardColour: (rgb, _layer, tint, tone) => dusted(rgb.mul(tint).mul(toneOf(tone))),
     impostorColour: (albedo, gain, tint, tone) => dusted(albedo.mul(gain).mul(tint).mul(toneOf(tone))),
     bakeCardColour: (rgb) => rgb,
@@ -835,6 +836,11 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   let finalWater = false;
   let drawnEnvironment: Environment = env0;
   const setEnvironment = (env: Environment): void => {
+    // Do not carry the previous surface brightness into the new image.
+    // A repeated environment with unchanged materials can keep accumulating.
+    const previous = readForestLight(drawnEnvironment.forestLight);
+    const next = applyForestLight(env.forestLight);
+    if (JSON.stringify(previous) !== JSON.stringify(next)) taa.reset = true;
     drawnEnvironment = env;
     const sun = (sunReport = envr.apply(env, scene.origin));
     setGrade(grade, env.look ?? 'via');
@@ -994,8 +1000,8 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
             clusters: s.instances, impostors: s.impostors, splats: s.splats ?? 0, stems: scene.liveTreeTiles ? activeTreeCount : scene.trees.count,
             treeTiles: { count: activeTiles.size, instances: activeTreeCount },
             crownErrorMean: +stand.residual.mean.toFixed(4), crownErrorP90: +stand.residual.p90.toFixed(4), sun: sunReport,
-            environment: envr.skyReport(), renderOptions, queue:pacing.stats(), rendererInfo:state.rendererInfo,
-            representation:{components:components.count,componentChunks:components.chunks,componentDraws:components.draws,componentChunkMeters:components.chunkMeters,binnedTrees:liveComponents.naniteTrees.count,topology:'instanced dimensional envelopes / binned ez-tree'},
+            environment: envr.skyReport(), forestLight:readForestLight(drawnEnvironment.forestLight), renderOptions, queue:pacing.stats(), rendererInfo:state.rendererInfo,
+            representation:{components:components.count,componentChunks:components.chunks,componentDraws:components.draws,componentChunkMeters:components.chunkMeters,binnedTrees:liveComponents.naniteTrees.count,topology:'instanced branch crowns / binned ez-tree'},
           });
         }
       }, () => (reading = null));
@@ -1399,7 +1405,7 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
     const seen: SeenGround = { drawn: 0, invented: 0, filled: 0, far: 0, beyondTrees: 0 };
     const [ex, ey] = request.position;
     const reach = treeReach(ex, ey);
-    const capturedRepresentation={components:components.count,binnedTrees:components.naniteTrees.count,topology:'instanced dimensional envelopes / binned ez-tree'};
+    const capturedRepresentation={components:components.count,binnedTrees:components.naniteTrees.count,topology:'instanced branch crowns / binned ez-tree'};
     try {
       nanite.leafPrepass.mode = false; // (its depth pass dithers as the picture does; the picture is the same without it)
       impExact.value = 1; // (every impostor at its own size: none thinned, none dropped)
@@ -1642,6 +1648,6 @@ host.expose({ pgmapsCaptureUrls: captureUrls });
 if (params.has('scene') || !embedded) loadScene().then(show, fail);
 else {
   host.status('waiting for a scene from the parent page');
-  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1', 'live-tree-tiles-v1', 'capture-time-left-v1'] });
+  toParent({ type: 'pgmaps-engine-hello', accepts: [...ACCEPTS, 'viewing-gap-v1', 'live-tree-tiles-v1', 'capture-time-left-v1', 'forest-light-v1'] });
 }
 

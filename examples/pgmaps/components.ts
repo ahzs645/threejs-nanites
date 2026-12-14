@@ -1,4 +1,4 @@
-/** Rich components use exact dimensional envelopes; topology remains a species/form approximation. */
+/** The supplied dimensions scale instanced branch profiles by species and form. */
 import type { StemTable } from './far-forest.ts';
 export interface ComponentStem {
   record: number; ordinal: number; tone: number; x: number; y: number; z: number; species: string; height: number;
@@ -28,13 +28,17 @@ export function selectStems<T extends StemTable>(t:T, keep:readonly number[]): T
   return {...t,count:keep.length,data,...(ids?{ids:keep.map(i=>ids[i])}:{})};
 }
 
+// Centre a tile on the scene origin. A small plot spanning both axes
+// otherwise pays for four sets of crown and trunk draws.
+export const componentCell = (metres: number, size: number) => Math.floor(metres / size + 0.5);
+
 /** Bound draw submissions while retaining spatially useful culling on large imported stands. */
 export function componentChunkSize(stems: readonly Pick<ComponentStem,'x'|'y'>[], maxTiles=24): number {
   if(!stems.length)return 250;
   let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
   for(const s of stems){minX=Math.min(minX,s.x);maxX=Math.max(maxX,s.x);minY=Math.min(minY,s.y);maxY=Math.max(maxY,s.y);}
   let size=250;
-  const cells=()=> (Math.floor(maxX/size)-Math.floor(minX/size)+1)*(Math.floor(maxY/size)-Math.floor(minY/size)+1);
+  const cells=()=> (componentCell(maxX,size)-componentCell(minX,size)+1)*(componentCell(maxY,size)-componentCell(minY,size)+1);
   while(cells()>maxTiles)size*=2;
   return size;
 }

@@ -93,6 +93,7 @@ export type Weather = 'clear' | 'overcast' | 'rain' | 'snow';
 export type SunMode = 'true' | 'daylight';
 
 export interface Environment {
+  forestLight?: unknown;
   exposureStops?: number;
   dateTime?: string;
   /** IANA zone the parent's `dateTime` is in (used for a `dateTime` with no offset). */
@@ -149,7 +150,7 @@ export function parseEnvironment(data: Record<string, unknown> | null | undefine
   const look: EngineLook | undefined = data.look === 'photo' ? 'photo' : data.look === 'via' ? 'via' : undefined;
   const stops = num(data.exposureStops);
   const exposureStops = stops === undefined ? undefined : Math.min(2, Math.max(-1, stops));
-  return { dateTime, timeZone, utc, sun, latitude: num(data.latitude), longitude: num(data.longitude), sunPosition, ground, weather, cloudCover, visibilityKm, windMs, look, exposureStops };
+  return { dateTime, timeZone, utc, sun, latitude: num(data.latitude), longitude: num(data.longitude), sunPosition, ground, weather, cloudCover, visibilityKm, windMs, look, exposureStops, ...(data.forestLight ? { forestLight:data.forestLight } : {}) };
 }
 
 function validZone(zone: string): boolean {
