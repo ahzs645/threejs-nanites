@@ -1,3 +1,4 @@
+import { canopyGain, groundGain, floorMix, litterRGB, mossRGB, cutRGB } from './forest-light.ts';
 // The ground's material: the demo's forest floor (src/ground/: soil with twigs and pebbles, the conifers' needle
 // sprays over it and parallax relief, its maps built procedurally in its own workers) under the stand; out in the gaps
 // a mossy, grassy floor; in the package's openings harvested ground greened up by the opening's age (soil and slash,
@@ -176,6 +177,8 @@ export async function floorMaterial(o: FloorInputs): Promise<THREE.MeshStandardN
     const grass = mix(vec3(0.11, 0.14, 0.05), vec3(0.19, 0.2, 0.09), n1).mul(n3.mul(0.3).add(0.85));
     const gap = mix(raw, grass, smoothstep(0.3, 0.7, n2.mul(0.6).add(0.4)).mul(0.75));
     const colour = mix(gap, litter, forest).toVar();
+    const floorTint = mix(litterRGB, mossRGB, smoothstep(-0.4, 0.55, n2.add(forest.mul(0.2))));
+    colour.assign(mix(colour, floorTint.mul(n3.mul(0.18).add(1)), floorMix.mul(0.78)));
     // a cut block: trampled duff and soil, dry grass and fireweed coming in, the skid trails' mineral soil
     const duff = raw.mul(vec3(1.08, 1.0, 0.92));
     const dryGrass = vec3(0.2, 0.18, 0.1).mul(n3.mul(0.4).add(0.75));
@@ -218,6 +221,7 @@ export async function floorMaterial(o: FloorInputs): Promise<THREE.MeshStandardN
       .mul(viaPatch.mul(0.07).add(1));
     const viaShare = o.coverGrade.via.mul(float(1).sub(smoothstep(VIA_CUT.maxAge, VIA_CUT.maxAge + VIA_CUT.fade, cutAge)));
     cutLook.assign(mix(cutLook, viaCut, viaShare));
+    cutLook.assign(mix(cutLook, mix(cutRGB, mossRGB, grown).mul(m4.mul(0.2).add(1)), floorMix.mul(0.70)));
     colour.assign(mix(colour, mix(cutLook, needle, on.mul(0.6).mul(near)), open));
     // the natural cover (ground-cover.ts): its colours at scales a 2-10 km pixel carries (tens of metres) and finer
     // ones that fade with the pixel's footprint (octave), so the far face reads by its classes' mean tone
@@ -293,7 +297,7 @@ export async function floorMaterial(o: FloorInputs): Promise<THREE.MeshStandardN
       .add(screenNoise(vq, vfoot, vdist, { px: 2.5, stretch: 5, minCell: 6, offset: 157 }).mul(0.4))
       .mul(smoothstep(800, 2500, dist)).mul(0.14).add(1).toVar();
     const naturalFar = natural.mul(mix(grain, float(1), clamp(wRock.div(max(natW, 1e-3)), 0, 1)));
-    const stand = mix(mix(mix(under.mul(grain), rockUnder.mul(0.85), wRocky), crownCol, crowns), naturalFar, natW).toVar();
+    const stand = mix(mix(mix(under.mul(grain), rockUnder.mul(0.85), wRocky), crownCol.mul(canopyGain.div(groundGain)), crowns), naturalFar, natW).toVar();
     // (a burn far off: its regrowth in the shade of its snags, streaked up and down by their trunks)
     if (burn) {
       const trunks = smoothstep(0.05, 0.5, screenNoise(vq, vfoot, vdist, { px: 1, stretch: 7, minCell: 3, offset: 141 }).negate());
@@ -321,7 +325,7 @@ export async function floorMaterial(o: FloorInputs): Promise<THREE.MeshStandardN
     // the maps' normals on the terrain's, none under the snow (v runs along +z: dh/dz = g)
     const nm = mix(nmBase, vec3(lf.g.mul(2).sub(1), lf.b.mul(2).sub(1), 0.5), on.mul(near));
     tilt.assign(vec2(nm.x, nm.y.negate()).mul(near.mul(0.8).mul(float(1).sub(snowCover)).mul(inGrid)));
-    return colour;
+    return colour.mul(groundGain);
   })();
   const nW = normalWorld.add(vec3(tilt.x, 0, tilt.y)).normalize();
   mat.normalNode = cameraViewMatrix.mul(vec4(nW, 0)).xyz.normalize();

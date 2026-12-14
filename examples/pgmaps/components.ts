@@ -1,4 +1,4 @@
-/** Rich components use exact dimensional envelopes; topology remains a species/form approximation. */
+/** The supplied dimensions scale instanced branch profiles by species and form. */
 import type { StemTable } from './far-forest.ts';
 export interface ComponentStem {
   record: number; ordinal: number; tone: number; x: number; y: number; z: number; species: string; height: number;

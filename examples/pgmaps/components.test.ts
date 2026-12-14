@@ -13,15 +13,15 @@ test('rich stems preserve broad measured crowns, ground crown base, DBH, forms a
   assert.equal(result.components[1].form,2);assert.equal(result.components[1].crownBase,0);
   assert.equal(isAggregate(t,1),false);assert.deepEqual(selectStems(t,result.keep).ids,['legacy']);
   const drawing=buildComponents(t);assert.equal(drawing.count,2);
-  const crown=drawing.group.children.find(o=>o instanceof THREE.InstancedMesh && o.geometry instanceof THREE.SphereGeometry) as THREE.InstancedMesh;
+  const crown=drawing.group.children.find(o=>o instanceof THREE.InstancedMesh && o.geometry.name.startsWith('forest-crown-')) as THREE.InstancedMesh;
   const m=new THREE.Matrix4();crown.getMatrixAt(0,m);const p=new THREE.Vector3(),q=new THREE.Quaternion(),s=new THREE.Vector3();m.decompose(p,q,s);
-  assert.deepEqual(p.toArray(),[2,100,-3]);assert.deepEqual(s.toArray(),[15,10,15]);
+  assert.deepEqual(p.toArray(),[2,100,-3]);assert.ok(s.distanceTo(new THREE.Vector3(15,10,15))<1e-5);
   drawing.setClasses(new Uint8Array([255,128,0,0,255,0]));drawing.flat(true);drawing.transition(500);drawing.flat(false);drawing.setClasses(null);
 });
 test('class colours reach the instances only while the flat class pass is on',()=>{
   const t={fields,species,count:1,data:[0,0,100,0,10,4,.5,0,20,1,1,0]};
   const drawing=buildComponents(t);
-  const crown=drawing.group.children.find(o=>o instanceof THREE.InstancedMesh && o.geometry instanceof THREE.ConeGeometry) as THREE.InstancedMesh;
+  const crown=drawing.group.children.find(o=>o instanceof THREE.InstancedMesh && o.geometry.name.startsWith('forest-crown-')) as THREE.InstancedMesh;
   const colourOf=()=>{const c=new THREE.Color();crown.getColorAt(0,c);return c.toArray();};
   const lit=colourOf();
   drawing.setClasses(new Uint8Array([255,255,255]));
@@ -47,4 +47,27 @@ test('prescribed treated stems retain geometry and lying heading in instanced ba
 test('a normal-only table is retained without a second packed data allocation',()=>{
   const table={fields,species,count:1,data:[0,0,100,0,20,3,.5,-1,0,1,0,0]};
   assert.equal(buildComponents(table).naniteTrees,table);
+});
+
+import { branchCrown } from './crown.ts';
+import { applyForestLight, canopyGain, groundGain, floorMix, cutRGB } from './forest-light.ts';
+test('branch profiles preserve the specified crown base, height and radial bounds',()=>{
+  for(const family of ['open','spire','draped','shrub','broad','sapling'] as const) for(const small of [false,true]){
+    const a=branchCrown(family,small), b=branchCrown(family,small);
+    assert.deepEqual(a.attributes.position.array,b.attributes.position.array);
+    const p=a.getAttribute('position');
+    let r=0;
+    for(let i=0;i<p.count;i++)r=Math.max(r,Math.hypot(p.getX(i),p.getZ(i)));
+    assert.ok(Math.abs(r-.5)<1e-6);
+    a.computeBoundingBox();
+    assert.equal(a.boundingBox?.min.y,0);assert.equal(a.boundingBox?.max.y,1);
+    assert.ok(p.count/3<=(small?180:936));
+  }
+});
+test('surface gains apply separately and reset to the ordinary material',()=>{
+  applyForestLight({canopyEV:1,groundEV:-1,floor:{litter:0,moss:0,cut:0xff0000}});
+  assert.deepEqual([canopyGain.value,groundGain.value,floorMix.value],[2,.5,1]);
+  assert.deepEqual(cutRGB.value.toArray(),[1,0,0]);
+  applyForestLight(undefined);
+  assert.deepEqual([canopyGain.value,groundGain.value,floorMix.value],[1,1,0]);
 });

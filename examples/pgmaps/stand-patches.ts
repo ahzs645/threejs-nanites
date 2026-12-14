@@ -1,3 +1,4 @@
+import { canopyGain } from './forest-light.ts';
 // Stand impostors: the far forest as one camera-facing slab per 60 m cell (far-forest.ts standPatches), each slab's
 // picture a 60 × 60 m patch of real-density forest baked here from a few elevations. Narrow real crowns at their
 // real spacing keep the spires, the dark gaps between them and the stand's closure that the package's widened far
@@ -270,7 +271,7 @@ export function farUniforms(snow: THREE.UniformNode<'float', number>, grade: Loo
 /** The look's grade of a linear colour. */
 export const graded = (c: Vec3, u: FarUniforms): Vec3 => {
   const y = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return mix(vec3(y, y, y), c, u.chroma).mul(u.tint);
+  return mix(vec3(y, y, y), c, u.chroma).mul(u.tint).mul(canopyGain);
 };
 /** The share of the canopy surface's at this distance (0 trees, 1 canopy). */
 export const canopyShare = (dist: Float, u: FarUniforms): Float => smoothstep(u.cutoff, u.cutoff.mul(u.band.add(1)), dist);

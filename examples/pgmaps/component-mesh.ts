@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { dot, float, fract, length, max, positionWorld, screenCoordinate, select, smoothstep, uniform, vec2 } from 'three/tsl';
+import { dot, float, fract, length, max, positionWorld, screenCoordinate, select, smoothstep, uniform, vec2, vec3 } from 'three/tsl';
+import { branchCrown, crownFamily } from './crown.ts';
+import { canopyGain } from './forest-light.ts';
 import { lookOf } from './species.ts';
 import { componentChunkSize, componentStems, selectStems, type ComponentStem } from './components.ts';
 import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
@@ -17,7 +19,10 @@ export interface ComponentDrawing {
 export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE.Vector2())): ComponentDrawing {
   const {components,keep}=componentStems(t), group=new THREE.Group(); group.name='stand-components';
   const chunks=new Map<string,ComponentStem[]>();
-  const chunkMeters=componentChunkSize(components), tiles=new Set<string>();
+  // Cap the product of species families, trunk/crown draws and spatial tiles.
+  const families = new Set(components.map(crownFamily));
+  const budget = Math.min(24, Math.floor(48 / Math.max(1, families.size)));
+  const chunkMeters=componentChunkSize(components,budget), tiles=new Set<string>();
   const cutoff=uniform(1e10), flatFlag=uniform(0),viewer=uniform(new THREE.Vector3());
   const noise=fract(dot(screenCoordinate.xy.add(shift),vec2(.06711056,.00583715)).fract().mul(52.9829189));
   const threshold=select(flatFlag.greaterThan(.5),float(.5),noise);
@@ -26,7 +31,7 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
   const opacity=select(threshold.greaterThanEqual(share).and(inViewingGap(positionWorld.x,positionWorld.z,gapEye,wedge).not()),float(1),float(0));
   for(const s of components) {
     const tile=`${Math.floor(s.x/chunkMeters)},${Math.floor(s.y/chunkMeters)}`;tiles.add(tile);
-    const key=`${tile}:${s.species==='snag'?'dead':!lookOf(s.species).conifer||s.form===2?'broad':'conifer'}`;
+    const key=`${tile}:${crownFamily(s)}`;
     const a=chunks.get(key)??[];a.push(s);chunks.set(key,a);
   }
   const xy=new Float32Array(components.length*2);
@@ -34,14 +39,13 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
   const batches:Array<{mesh:THREE.InstancedMesh;normal:THREE.Material;flat:THREE.Material;rows:ComponentStem[];colours:Float32Array}>=[];
   const matrix=new THREE.Matrix4(),q=new THREE.Quaternion(),p=new THREE.Vector3(),scale=new THREE.Vector3();
   for(const rows of chunks.values()) {
-    const first=rows[0],look=lookOf(first.species);
-    const broad=!look.conifer || first.form===2;
-    const crown=broad?new THREE.SphereGeometry(.5,10,7):new THREE.ConeGeometry(.5,1,10,3);
-    crown.translate(0,.5,0);
+    const first=rows[0];
+    const crown=first.species==='snag'?null:branchCrown(crownFamily(first),components.length>2500);
     const trunk=new THREE.CylinderGeometry(.5,.5,1,8);trunk.translate(0,.5,0);
     for(const [part,geometry] of [['crown',crown],['trunk',trunk]] as const) {
-      if(part==='crown' && first.species==='snag')continue;
+      if(!geometry)continue;
       const normal=new THREE.MeshStandardNodeMaterial({roughness:1,metalness:0});
+      normal.colorNode=vec3(canopyGain);
       const flat=new THREE.MeshBasicNodeMaterial({toneMapped:false});
       normal.opacityNode=flat.opacityNode=opacity;normal.alphaTest=flat.alphaTest=.5;
       const mesh=new THREE.InstancedMesh(geometry,normal,rows.length);mesh.layers.enable(1);mesh.castShadow=mesh.receiveShadow=true;
@@ -50,6 +54,8 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
         const base=s.height*s.crownBase, crownHeight=s.height-base;
         const diameter=part==='crown'?s.width:s.dbhMeters, height=part==='crown'?crownHeight:s.height*.96;
         p.set(s.x,s.z+(part==='crown'?base:0),-s.y);scale.set(diameter,height,diameter);
+        // One stable turn per stem survives reordering and changes in density.
+        q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, 2*Math.PI*((s.x*.173+s.y*.293+s.tone)%1));
         mesh.setMatrixAt(i,matrix.compose(p,q,scale));
         const own=lookOf(s.species),tint=part==='crown'?own.leafTint:own.barkTint;
         const tone=.8+.4*s.tone;
@@ -60,7 +66,7 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
     }
   }
   // The lit material multiplies by `instanceColor` too, so class colours are painted only while the flat
-  // (class pass) material is on: painted for the whole capture, they drew every envelope tree in its class
+  // (class pass) material is on: painted for the whole capture, they drew every component tree in its class
   // colour in the picture itself (white on plain vegetation).
   let classRgb:Uint8Array|null=null;
   const paint=(rgb:Uint8Array|null)=>{const color=new THREE.Color();for(const b of batches){b.rows.forEach((s,i)=>{
