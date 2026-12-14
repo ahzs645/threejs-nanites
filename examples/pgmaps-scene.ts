@@ -836,8 +836,12 @@ async function build(scene: ScenePackage, env0: Environment): Promise<Drawing> {
   let finalWater = false;
   let drawnEnvironment: Environment = env0;
   const setEnvironment = (env: Environment): void => {
+    // Do not carry the previous surface brightness into the new image.
+    // A repeated environment with unchanged materials can keep accumulating.
+    const previous = readForestLight(drawnEnvironment.forestLight);
+    const next = applyForestLight(env.forestLight);
+    if (JSON.stringify(previous) !== JSON.stringify(next)) taa.reset = true;
     drawnEnvironment = env;
-    applyForestLight(env.forestLight);
     const sun = (sunReport = envr.apply(env, scene.origin));
     setGrade(grade, env.look ?? 'via');
     setCoverGrade(groundGrade, env.look ?? 'via', yearOf(env));
