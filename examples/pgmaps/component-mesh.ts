@@ -3,7 +3,7 @@ import { dot, float, fract, length, max, positionWorld, screenCoordinate, select
 import { branchCrown, crownFamily } from './crown.ts';
 import { canopyGain } from './forest-light.ts';
 import { lookOf } from './species.ts';
-import { componentChunkSize, componentStems, selectStems, type ComponentStem } from './components.ts';
+import { componentCell, componentChunkSize, componentStems, selectStems, type ComponentStem } from './components.ts';
 import { inViewingGap } from '../../src/nanite-lib/gpu/viewing-gap.ts';
 import type { ScenePackage } from './package.ts';
 
@@ -30,7 +30,7 @@ export function buildComponents(t:ScenePackage['trees'], shift=uniform(new THREE
   const gapEye=uniform(new THREE.Vector4()), wedge=uniform(new THREE.Vector4());
   const opacity=select(threshold.greaterThanEqual(share).and(inViewingGap(positionWorld.x,positionWorld.z,gapEye,wedge).not()),float(1),float(0));
   for(const s of components) {
-    const tile=`${Math.floor(s.x/chunkMeters)},${Math.floor(s.y/chunkMeters)}`;tiles.add(tile);
+    const tile=`${componentCell(s.x,chunkMeters)},${componentCell(s.y,chunkMeters)}`;tiles.add(tile);
     const key=`${tile}:${crownFamily(s)}`;
     const a=chunks.get(key)??[];a.push(s);chunks.set(key,a);
   }

@@ -31,6 +31,12 @@ test('class colours reach the instances only while the flat class pass is on',()
   drawing.flat(true);assert.deepEqual(colourOf(),[1,1,1],'the classes stay set for the next flat pass');
   drawing.setClasses(null);assert.deepEqual(colourOf(),lit);
 });
+test('a single hectare at the origin shares one set of crown and trunk draws',()=>{
+  const data:number[]=[];
+  for(const x of [-50,50])for(const y of [-50,50])data.push(x,y,0,0,18,4,.5,.4,26,1,0,2);
+  const drawing=buildComponents({fields,species,count:4,data});
+  assert.equal(drawing.chunks,1);assert.equal(drawing.draws,2);
+});
 test('large mixed stands have bounded spatial draw batches and conservative bounds',()=>{
   const data:number[]=[];const count=12000;
   for(let i=0;i<count;i++)data.push((i%120)*75,Math.floor(i/120)*75,100,i%9,10+i%20,3+i%12,.5,i%2?0:.5,20+i%30,1,i%3,2);
