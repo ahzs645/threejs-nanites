@@ -1,0 +1,41 @@
+/* The brand's tokens, shared by every page (index.html, examples/gltf.html): the loading screen's look (night-forest
+   greens, sunlit gold, Cinzel titles) carried to every overlay. Use these, not new colours:
+   - gold: titles, keys, things you act on (buttons, the waypoint); leaf green: labels, progress, graphs, "on" states;
+     ink: values and body text, in steps of dimness;
+   - every floating box is a panel: --panel, a --line border, --radius, --shadow, blurred behind;
+   - Cinzel (--font-display) for titles and buttons, monospace (--font-mono) for numbers, keys and running text. */
+:root {
+  --font-display: Cinzel, Georgia, serif;
+  --font-mono: ui-monospace, Consolas, 'DejaVu Sans Mono', monospace;
+
+  --night: #030604;
+  --ink: #e6eee2;
+  --ink-2: rgb(222 234 216 / 72%);
+  --ink-3: rgb(222 234 216 / 50%);
+  --ink-4: rgb(222 234 216 / 32%);
+  --leaf: #a6dc8e;
+  --leaf-glow: rgb(150 225 120 / 65%);
+  --gold: #f2e6b8;
+  --gold-hi: #fff3c8;
+  --gold-dim: rgb(242 230 184 / 72%);
+  --warn: #f6b66e;
+  --error: #f3b497;
+
+  --line: rgb(242 230 184 / 16%);
+  --line-hi: rgb(242 230 184 / 42%);
+  --panel: linear-gradient(160deg, rgb(12 24 15 / 86%), rgb(4 9 6 / 74%));
+  --panel-solid: linear-gradient(rgb(8 18 13 / 96%), rgb(3 8 6 / 96%));
+  --radius: 4px;
+  --shadow: 0 14px 40px rgb(0 0 0 / 28%);
+  --blur: blur(14px);
+
+  --btn: linear-gradient(rgb(30 44 36), rgb(14 22 18));
+  --btn-primary: linear-gradient(rgb(96 84 34), rgb(44 36 12));
+  --btn-active: linear-gradient(rgb(110 96 40 / 70%), rgb(50 42 14 / 70%));
+}
+
+/* a floating box (the example pages' status; index.html's overlays list their ids with the same recipe) */
+.panel {
+  color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+}

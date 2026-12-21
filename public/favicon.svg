@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="12 12 176 176">
+  <!-- the loading screen's emblem (index.html's .logo), still and simplified for a tab -->
+  <defs>
+    <radialGradient id="s" cx="50%" cy="40%" r="60%"><stop offset="0" stop-color="#2c4a34"/><stop offset="1" stop-color="#08120c"/></radialGradient>
+    <radialGradient id="g"><stop offset="0" stop-color="#fff6d8"/><stop offset="0.35" stop-color="#ffd98a" stop-opacity="0.9"/><stop offset="1" stop-color="#ffb35c" stop-opacity="0"/></radialGradient>
+    <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f9a5e"/><stop offset="1" stop-color="#173a22"/></linearGradient>
+    <clipPath id="c"><circle cx="100" cy="100" r="84"/></clipPath>
+  </defs>
+  <g clip-path="url(#c)">
+    <circle cx="100" cy="100" r="84" fill="url(#s)"/>
+    <circle cx="100" cy="82" r="50" fill="url(#g)"/>
+    <path fill="#1a3824" d="M10 170 L40 124 L52 146 L64 118 L76 150 L124 150 L136 120 L148 146 L160 126 L190 170 Z"/>
+    <path fill="url(#p)" d="M100 34 L116 68 L108 68 L126 102 L117 102 L138 142 L105 142 L105 158 L95 158 L95 142 L62 142 L83 102 L74 102 L92 68 L84 68 Z"/>
+    <path fill="#07100a" d="M10 200 L10 156 Q100 140 190 156 L190 200 Z"/>
+  </g>
+  <circle cx="100" cy="100" r="84" fill="none" stroke="#f2e6b8" stroke-opacity="0.8" stroke-width="7"/>
+</svg>

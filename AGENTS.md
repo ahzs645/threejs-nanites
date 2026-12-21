@@ -543,6 +543,14 @@ only erasable syntax, `.ts` in imports). A probe is one expression typed against
   panel's last line alone went unseen on a phone), and the menu button starts it on the press's end, however long (a
   long press fires no click on a phone, and "hold still" read as press and hold: the user). `upscaling off` measures
   the upscaling; no timings for 10 s fails it. `--probe=profileui` runs it as a person does.
+- The interface's look (`src/brand.css`, linked by `index.html` and `examples/gltf.html`): the loading screen's brand
+  carried to every overlay through shared tokens. Every floating box (scene details, key help, performance panel,
+  the click hint, the profile banner, the touch hint and buttons) is one panel recipe: `--panel`, a gold hairline
+  `--line`, `--radius`. Gold for titles, keys and what you act on; leaf green for labels, progress, graphs and
+  "on"; ink (in steps of dimness) for values and text; Cinzel for titles and buttons, monospace for numbers, keys
+  and running text. The HUD and panel used to be another project's teal and the hints, compass, banner and touch
+  buttons blue-grey or white, each with its own font (the user: "inconsistent, not uniform with the branding").
+  Add new UI with the tokens, not new colours. `public/favicon.svg` is the emblem, still.
 - Settings menu (`src/menu.ts`, Esc / the gear on touch screens; layout after gd-clone's pause menu): quality presets,
   the scene switches, debug colours, overlays, Profile GPU, Fullscreen. It also owns the keyboard shortcuts (they flip
   the same switches): add a new switch there once and it gets both. Fullscreen as in last-stand (gd-clone, the user: "there it
