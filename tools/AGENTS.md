@@ -69,6 +69,11 @@ npm run harness -- --dist=tools/tmp/dist-prof --load=1 --profile        # where 
 npx vite build && npm run harness -- --dist --example           # the library alone (examples/gltf.html): a screenshot + its counters
 ```
 
+- Freezes while loading: every `--load` prints the frame gaps over 50 ms until 5 s after ready (`load-freezes.ts`).
+  `--trace` saves Chrome's trace of the first boot (`tools/out/load-trace.json`) and lists the main thread's tasks over
+  50 ms by what they did. Native work the CPU profile calls "(program)" is named there; "RunMicrotasks" is JS, so
+  `--profile` names that, stall by stall (`load-stalls.ts`). A fresh browser starts its GPU process cold. The scene
+  choice is skipped under the harness: `--query=choose=1` shows it, and that's what a person waits through.
 - Loading (`--load=N`, `harness/load.ts`): N cold boots, each in a fresh browser (no HTTP or shader cache), print
   the loading log (`[loading]` lines: `LoadingScreen.entries`, ms since the navigation started) as a timeline, the
   median per step, and every download with its gzipped size and when it was done (the workers' fetches included).
@@ -103,7 +108,7 @@ npx vite build && npm run harness -- --dist --example           # the library al
 - Is it a regression? Build the last good commit in a worktree under `tools/tmp/` (`git worktree add`, then
   `npx vite build` there: it resolves the main checkout's node_modules), serve it with `npx vite preview --port N`
   and run the same harness command with `--url=http://localhost:N/`. Compare like with like in one sitting.
-- The reference low-end PC (AMD RDNA 2 iGPU at DPR 3, AGENTS.md's Goal): `--device=amd --views=amdground`; with
+- The reference low-end PC (Ryzen 7 5825U, Vega 8 iGPU, at DPR 3, AGENTS.md's Goal): `--device=amd --views=amdground`; with
   `--probe=autosim --query=auto=1` auto quality runs against its modelled GPU (a row every 2 s, its steps).
 - A phone's screen: `--size=384x832 --dpr=3 --query=touch=1` (screenshots at 1152x2496; the demo renders 576x1248
   and upscales). Compare the upscaling with `--ab="taau=0|taau=1"` (the old stretched canvas) and against rendering
@@ -148,6 +153,19 @@ for a PR use `--url=.../pr-preview/pr-N/`. Use `--device=amd --views=amdground`;
 `--headed` runs it in a visible window on the test PC's desktop (a scheduled task in the signed-in user's session: SSH has
 no desktop; a batch file there must `call npm`, or it never returns): frames are presented, so the page's fps, frame
 pacing and the GPU queue are real. A window opens on that screen while it runs.
+`npm run remote -- --open=<url>` opens a page in that PC's default browser, for the user to try there (a PR's
+preview: no links sent by chat), and exits.
+The same PC is lent through Loaner too (`loaner hosts`: the Ryzen 7 5825U one; the owner's Loaner guide is in its own
+repo's AGENTS.md): commit, then `loaner run --host <it> --sync --exclusive --timeout 900 -- "set HARNESS_CHANNEL=chrome&& npm
+run harness -- --device=amd --timeout=700 --views=amdground,amdhover --probe=gpuqueue \"--query=auto=1&queuetrace=1&queuewait=25&queuesecs=60\""`
+(headless, no push needed; `npm ci` there first when the lockfile changed; `loaner get --host <it> tools/out <dir>` for
+the pictures). Without `HARNESS_CHANNEL` it takes Edge. The queue trace's `pre ... d ... at ... wait ...` is the leaf
+prepass: on, the density, its switch, why its trial waits.
+Loaner jobs are headless, and on that PC headless reads ~3 ms of room that isn't there: presenting its 4K window takes the
+iGPU's time too. Headed (`npm run remote -- --headed`), tier 5, tau 16, the prepass on: 960x439 60 fps (9.2-9.9 ms of GPU
+timers), 1133x517 56-57 (10.6-11.4), 1325x605 50 (12.9-13.2), where headless held 60 at 1325x605 with 12.5 ms. Auto quality
+stays at 960x439 headed (frames wait 14-18 ms from submit to done: nothing climbs over 0.9 of the display's frame) and climbs to
+1325x605 headless. Judge fps and the resolution it settles at headed; use Loaner for GPU costs and A/Bs.
 Headless Chrome doesn't present its frames: the page's own loop runs at a flat 60 fps whatever the GPU takes, and
 nothing queues behind the desktop's compositor. Frame pacing, queued frames and input lag (`?gpuqueue=`) need
 `npm run remote -- --headed` (or a person at the screen).

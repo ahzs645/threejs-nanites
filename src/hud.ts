@@ -16,20 +16,26 @@ export interface AutoQuality {
   remember?: string; // (the storage key for where auto quality settled; unset: it starts at full quality every time)
   holding?: boolean; // (Profile GPU: off, but the low-end tiers stay)
   tuning?: boolean; // (a probe set its own budget: it stays)
+  prepassWait?: string; // (why the leaf prepass trial isn't running now: src/prepass-trial.ts, for --probe=gpuqueue)
   tier?: number; // past its limit: what has been given up (src/auto-quality.ts)
   minTau?: number; // the finest tau it goes to (1): past that, room in the budget stays unspent (src/webgpu-start.ts)
   scale: number; // resolution scale (of the base pixel ratio)
   gpuMs: number;
   queueMs?: number; // eased: from a frame's submit to its GPU work done (src/webgpu-start.ts's loop)
   queueLog?: number[]; // the last 3000 of them (--probe=gpuqueue)
+  queueCount?: number; // how many frames have been done (the log keeps only 3000: --probe=gpuqueue's fps, which read 50 over 60 s)
   renderMs?: number;
   computeMs?: number;
   frameMs?: number; // eased frame time
+  mainMs?: number; // eased: the page's own main-thread time per frame (src/webgpu-start.ts's loop)
+  underRead?: number; // how much the GPU timers under-read the frames, learned when they fell behind (src/auto-quality.ts)
+  behindMs?: number;
+  steer?: number[]; // what the last step went by: GPU timers' median, frames behind, submit to done (ms; src/auto-quality.ts) // the GPU cost auto quality took from the frame rate when frames fell behind the display (src/auto-quality.ts)
   busy: boolean;
   busySince?: number; // (when the pending timestamp readback started)
   onSample?: (renderMs: number, computeMs: number) => void; // each raw timestamp sample (src/profile.ts)
   trials?: string[]; // its tier changes and the resolution steps tried, what they saved (src/auto-quality.ts; the report; the harness's autoTest)
-  forget?: () => void; // drops the controller's resolution trial state (the harness, between views)
+  forget?: () => void; // drops the controller's resolution trial state and holds (the harness, between views; a prepass trial's change)
 }
 
 export interface HudContext {
